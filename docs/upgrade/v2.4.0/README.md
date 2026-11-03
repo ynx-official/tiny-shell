@@ -1,7 +1,7 @@
 # TinyShell v2.4.0
 
 > 发布日期：2026-11-03
-> 状态：Approved（已获发版授权，日期为计划日期，待云端构建和签名发布）
+> 状态：Approved（已正式发布，北京时间 2026-11-03 18:54:10）
 > 最后更新：2026-11-03
 > 关联文档：[SSH 历史命令](../../02-design/ssh-command-history.md)、[SSH 目录补全](../../02-design/terminal-command-completion.md#ssh-目录补全)、[SFTP 工作区](../../02-design/workspace-ui/design.md#sftp-文件区域)
 
@@ -38,7 +38,9 @@
 
 - 本地 `cargo fmt --all -- --check`、Git 差异检查、Bash 语法检查及 13 项 Python 发布工具测试通过。Git checkout 过滤器检查确认嵌入的 Bash 脚本在 Windows 自动换行转换开启时仍保持 LF。
 - 专项设计记录了独立 Bash 进程的自动启动、重连、历史忽略和提示钩子检查。本次发布复用现有 Ed25519 公钥，已确认仓库变量和本机公钥一致。
-- Rust 单元测试、Clippy 与原生 SSH 窗口验收待执行。本地发布准备执行无需编译的检查。四平台构建、云端发布工具测试、签名发布和附件核对由发布流程执行。
+- 云端发布工具测试通过。Windows x86_64、Linux x86_64、macOS Apple Silicon 和 macOS Intel 均已构建、打包和上传。签名发布首次运行成功。 [发布流水线](https://github.com/ynx-official/tiny-shell/actions/runs/41618157513)
+- GitHub 最新稳定版为 v2.4.0。已核对 12 个平台产物和 3 个元数据附件，清单中的下载地址、大小和 SHA-256 与 GitHub 附件元数据一致。线上原始清单使用现有公钥通过 Ed25519 验签，清单内嵌说明、独立说明文件和 Release 正文一致。
+- 本地发布准备按仓库约定执行无需编译的检查。Rust 单元测试、Clippy 与原生 SSH 窗口验收待执行。
 
 ## 重点手动验收
 
@@ -58,7 +60,7 @@ SSH 终端输入 cd 和空格，可查看 SFTP 子目录和最近访问的路径
 
 ## 变更依据
 
-- 目标标签为 v2.4.0，等待发布流程。
+- v2.4.0 标签指向提交 `cc62b748f15252d9bc12b528348d749ee13c2459`。 [GitHub Release](https://github.com/ynx-official/tiny-shell/releases/tag/v2.4.0)
 - 最近祖先发布标签为 [v2.3.0](https://github.com/ynx-official/tiny-shell/releases/tag/v2.3.0)，提交 20cf8a898145d6735536990eeed5acd61ddb16c1。
 - [v2.3.0 与 v2.4.0 比较](https://github.com/ynx-official/tiny-shell/compare/v2.3.0...v2.4.0)
 - 功能提交为 `8cc347b`，包含历史命令、目录补全、SFTP 路径同步和 Bash 脚本换行保护。
