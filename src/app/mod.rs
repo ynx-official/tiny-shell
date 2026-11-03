@@ -3,6 +3,7 @@ pub(crate) mod assets;
 pub(crate) mod audit;
 mod automation_sync;
 mod backend_events;
+mod command_history;
 pub(crate) mod config_persistence;
 pub(crate) mod config_sync;
 pub(crate) mod confirmation_dialog;
@@ -40,6 +41,7 @@ pub(crate) mod sync_handlers;
 pub(crate) mod tab_drag;
 pub(crate) mod tab_transfer;
 pub(crate) mod terminal_completion;
+pub(crate) mod terminal_directory_completion;
 mod terminal_path;
 mod terminal_scrollbar;
 pub(crate) mod terminal_settings;
@@ -1674,8 +1676,19 @@ impl TinyShell {
                         sftp.timezone = timezone;
                     }
                 }
-                BackendEvent::SftpHome { tab_id, home } => {
-                    self.handle_sftp_home(tab_id, home, cx);
+                BackendEvent::SftpHome {
+                    tab_id,
+                    connection_id,
+                    home,
+                    home_confirmed,
+                } => {
+                    if self
+                        .sftp_handles
+                        .get(&tab_id)
+                        .is_some_and(|handle| handle.connection_id == connection_id)
+                    {
+                        self.handle_sftp_home(tab_id, home, home_confirmed, cx);
+                    }
                 }
                 BackendEvent::SftpFileContent {
                     tab_id,
@@ -1751,15 +1764,17 @@ impl TinyShell {
         changed
     }
 
-    fn handle_terminal_output(&mut self, tab_id: String, bytes: Vec<u8>, _cx: &mut Context<Self>) {
-        let title_changed = self
-            .terminal_tab_mut(&tab_id)
-            .is_some_and(|tab| tab.feed(&bytes));
-        if title_changed && self.workspace().active_tab_id() == Some(tab_id.as_str()) {
-            let initially_synced = self.sync_initial_sftp_to_terminal_tab(&tab_id);
-            if !initially_synced {
-                self.sync_sftp_to_terminal_tab(&tab_id, true);
-            }
+    fn handle_terminal_output(&mut self, tab_id: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let directory_changed = self.terminal_tab_mut(&tab_id).is_some_and(|tab| {
+            tab.feed(&bytes);
+            !tab.is_alternate_screen()
+                && tab
+                    .directory_report
+                    .as_mut()
+                    .is_some_and(|report| report.feed(&bytes))
+        });
+        if directory_changed {
+            self.observe_terminal_directory(&tab_id, cx);
         }
     }
 
@@ -1815,12 +1830,6 @@ impl TinyShell {
     ) {
         if let Some(tab) = self.terminal_tab_mut(&tab_id) {
             tab.dynamic_title = title;
-        }
-        if self.workspace().active_tab_id() == Some(tab_id.as_str()) {
-            let initially_synced = self.sync_initial_sftp_to_terminal_tab(&tab_id);
-            if !initially_synced {
-                self.sync_sftp_to_terminal_tab(&tab_id, true);
-            }
         }
     }
 
@@ -1980,11 +1989,18 @@ impl TinyShell {
         }
     }
 
-    fn handle_sftp_home(&mut self, tab_id: String, home: String, _cx: &mut Context<Self>) {
+    fn handle_sftp_home(
+        &mut self,
+        tab_id: String,
+        home: String,
+        home_confirmed: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(group) = self.tab_group_mut(&tab_id)
             && let Some(sftp) = group.sftp.as_mut()
         {
             sftp.home_dir = home.clone();
+            sftp.home_confirmed = home_confirmed;
             sftp.current_path = home.clone();
             sftp.entries.clear();
             Self::expand_sftp_tree_to_path(sftp, &home);
@@ -1994,17 +2010,17 @@ impl TinyShell {
                 self.sftp_workspace.pending_tree_scroll_path = Some(home);
             }
         }
-        if let Some(terminal_tab_id) =
-            self.workspace()
-                .active_tab_id()
-                .map(str::to_owned)
-                .filter(|terminal_tab_id| {
-                    self.workspace().tab_groups().iter().any(|group| {
-                        group.id == tab_id && group.pane_root.contains(terminal_tab_id)
-                    })
-                })
-        {
-            self.sync_initial_sftp_to_terminal_tab(&terminal_tab_id);
+        if let Some(group) = self.tab_group(&tab_id) {
+            let tabs: Vec<_> = self
+                .workspace()
+                .tabs()
+                .iter()
+                .filter(|tab| group.pane_root.contains(&tab.id))
+                .map(|tab| tab.id.clone())
+                .collect();
+            for terminal_tab_id in tabs {
+                self.observe_terminal_directory(&terminal_tab_id, cx);
+            }
         }
     }
 
@@ -2395,84 +2411,42 @@ impl TinyShell {
         self.mark_config_preferences_dirty();
 
         if enabled && let Some(active_tab) = self.workspace().active_tab_id().map(str::to_owned) {
-            self.sync_sftp_to_terminal_tab(&active_tab, false);
+            self.sync_sftp_to_terminal_tab(&active_tab);
         }
         cx.notify();
     }
 
-    pub(crate) fn sync_sftp_to_terminal_tab(
-        &mut self,
-        tab_id: &str,
-        require_follow_enabled: bool,
-    ) -> bool {
-        let Some(tab) = self.terminal_tab(tab_id) else {
-            return false;
-        };
-        if tab.kind != TabKind::Ssh {
-            return false;
-        }
-        let Some(group) = self
-            .workspace()
-            .tab_groups()
-            .iter()
-            .find(|group| group.pane_root.contains(tab_id))
+    pub(crate) fn sync_sftp_to_terminal_tab(&mut self, tab_id: &str) {
+        let Some(report) = self
+            .terminal_tab(tab_id)
+            .filter(|tab| !tab.is_alternate_screen())
+            .and_then(|tab| tab.directory_report.as_ref())
         else {
-            return false;
+            return;
         };
-        let Some(sftp) = group.sftp.as_ref() else {
-            return false;
+        let Some(group_id) = self.workspace().group_id_for_tab(tab_id) else {
+            return;
         };
-        if require_follow_enabled && !sftp.follow_terminal_cwd {
-            return false;
-        }
-        let Some(path) = terminal_path::parse_path_from_title(&tab.dynamic_title, &sftp.home_dir)
+        let Some(sftp) = self
+            .tab_group(&group_id)
+            .and_then(|group| group.sftp.as_ref())
         else {
-            return false;
+            return;
         };
-        if sftp.current_path == path {
-            return false;
+        let Some(path) = terminal_path::sftp_sync_path(report, sftp) else {
+            return;
+        };
+        let initial = !sftp.initial_terminal_cwd_synced;
+        if sftp.current_path != path && !self.navigate_sftp_group(&group_id, path.to_owned()) {
+            return;
         }
-
-        let group_id = group.id.clone();
-        self.navigate_sftp_group(&group_id, path)
-    }
-
-    pub(crate) fn sync_initial_sftp_to_terminal_tab(&mut self, tab_id: &str) -> bool {
-        let Some(tab) = self.terminal_tab(tab_id) else {
-            return false;
-        };
-        if tab.kind != TabKind::Ssh {
-            return false;
-        }
-        let Some(group) = self
-            .workspace()
-            .tab_groups()
-            .iter()
-            .find(|group| group.pane_root.contains(tab_id))
-        else {
-            return false;
-        };
-        let Some(sftp) = group.sftp.as_ref() else {
-            return false;
-        };
-        if sftp.initial_terminal_cwd_synced || sftp.home_dir.is_empty() {
-            return false;
-        }
-        let Some(path) = terminal_path::parse_path_from_title(&tab.dynamic_title, &sftp.home_dir)
-        else {
-            return false;
-        };
-        let group_id = group.id.clone();
-        if !self.navigate_sftp_group(&group_id, path) {
-            return false;
-        }
-        if let Some(sftp) = self
-            .tab_group_mut(&group_id)
-            .and_then(|group| group.sftp.as_mut())
+        if initial
+            && let Some(sftp) = self
+                .tab_group_mut(&group_id)
+                .and_then(|group| group.sftp.as_mut())
         {
             sftp.initial_terminal_cwd_synced = true;
         }
-        true
     }
 
     pub(crate) fn mark_config_preferences_dirty(&mut self) {

@@ -30,6 +30,8 @@ use crate::{
     terminal::{BackendCommand, BackendEvent, BackendEventSender, BackendTx},
 };
 
+mod history;
+
 pub(crate) struct SshTerminalRequest {
     tab_id: String,
     session: Session,
@@ -292,21 +294,8 @@ async fn run_ssh(
     };
     let handle = Arc::new(tokio::sync::Mutex::new(handle));
 
-    let mut channel = {
-        let open_shell = async {
-            let channel = handle
-                .lock()
-                .await
-                .channel_open_session()
-                .await
-                .context("open session")?;
-            channel
-                .request_pty(true, "xterm-256color", cols.into(), rows.into(), 0, 0, &[])
-                .await
-                .context("request pty")?;
-            channel.request_shell(true).await.context("request shell")?;
-            Ok::<_, anyhow::Error>(channel)
-        };
+    let (mut channel, mut history_capture) = {
+        let open_shell = history::open_terminal(&handle, cols, rows);
         tokio::pin!(open_shell);
         tokio::select! {
             biased;
@@ -429,6 +418,11 @@ async fn run_ssh(
             msg = channel.wait() => {
                 match msg {
                     Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, ext: _ }) => {
+                        if let Some(capture) = &mut history_capture {
+                            for command in capture.feed(&data) {
+                                crate::session::command_history::record(&session, command);
+                            }
+                        }
                         if events
                             .send(BackendEvent::Output {
                                 tab_id: tab_id.clone(),

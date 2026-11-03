@@ -1440,9 +1440,7 @@ impl TinyShell {
             self.workspace_state_mut().set_focused_pane_path(path);
             self.workspace_state_mut()
                 .set_active_tab(Some(tab_id.clone()));
-            if !self.sync_initial_sftp_to_terminal_tab(&tab_id) {
-                self.sync_sftp_to_terminal_tab(&tab_id, true);
-            }
+            self.sync_sftp_to_terminal_tab(&tab_id);
             // Clear stale search state when switching to a different pane.
             // The user can press Enter to re-search in the new pane.
             if changed && self.window_state.search_active {

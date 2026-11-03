@@ -52,6 +52,15 @@ impl SftpHandle {
         self.send_command(SftpCommand::ListDir(path));
     }
 
+    pub(crate) fn completion_directories(
+        &self,
+        path: String,
+    ) -> Option<tokio::sync::oneshot::Receiver<Vec<String>>> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.send_command(SftpCommand::CompletionDirectories { path, reply })
+            .then_some(response)
+    }
+
     pub fn list_directory_tree(&self, path: String) {
         self.send_command(SftpCommand::ListDirectoryTree(path));
     }

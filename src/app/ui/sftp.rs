@@ -2597,6 +2597,7 @@ mod sftp_tree_tests {
             selected_path: None,
             selected_entries: HashSet::new(),
             home_dir: "/".into(),
+            home_confirmed: true,
             follow_terminal_cwd: false,
             initial_terminal_cwd_synced: false,
             latency_ms: None,

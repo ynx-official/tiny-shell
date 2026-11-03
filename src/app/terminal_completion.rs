@@ -1,5 +1,7 @@
 use crate::session::config::QuickCommandCategory;
 
+use super::terminal_directory_completion::{CdQuery, DirectoryLookup};
+
 const MIN_QUERY_CHARS: usize = 2;
 const MAX_CANDIDATES: usize = 6;
 
@@ -16,6 +18,8 @@ pub(crate) struct TerminalCompletionState {
     input_uncertain: bool,
     candidates: Vec<TerminalCompletionCandidate>,
     selected: Option<usize>,
+    pub(crate) directory_lookup: Option<DirectoryLookup>,
+    directory_dismissed: bool,
 }
 
 impl TerminalCompletionState {
@@ -75,21 +79,36 @@ impl TerminalCompletionState {
 
     pub(crate) fn accept_selected(&mut self) -> Option<String> {
         let candidate = self.candidates.get(self.selected?)?;
-        let suffix = candidate.command[candidate.matched_prefix_bytes..].to_string();
-        self.input.push_str(&suffix);
-        self.candidates.clear();
-        self.selected = None;
-        Some(suffix)
+        let text = if self.cd_query().is_some() {
+            let command = format!("{} && pwd", candidate.command);
+            let text = command.strip_prefix(self.input.as_str()).map_or_else(
+                // The tracker has only seen append/backspace edits, so the
+                // cursor is at the end of the line when we replace its prefix.
+                || format!("\u{15}{command}"),
+                str::to_owned,
+            );
+            self.input = command;
+            self.directory_lookup = None;
+            text
+        } else {
+            let suffix = candidate.command[candidate.matched_prefix_bytes..].to_string();
+            self.input.push_str(&suffix);
+            suffix
+        };
+        self.dismiss();
+        Some(text)
     }
 
     pub(crate) fn dismiss(&mut self) {
         self.candidates.clear();
         self.selected = None;
+        self.directory_dismissed = true;
     }
 
     pub(crate) fn clear(&mut self) {
         self.input.clear();
         self.input_uncertain = false;
+        self.directory_lookup = None;
         self.dismiss();
     }
 
@@ -103,6 +122,36 @@ impl TerminalCompletionState {
         // an unseen suffix may remain, so it cannot establish an empty line.
         if !self.input_uncertain {
             self.clear();
+        }
+    }
+
+    pub(crate) fn cd_query(&self) -> Option<CdQuery> {
+        (!self.input_uncertain && !self.directory_dismissed)
+            .then(|| CdQuery::parse(&self.input))
+            .flatten()
+    }
+
+    pub(crate) fn is_cd_command(&self) -> bool {
+        let input = self.input.trim_start_matches(' ');
+        !self.input_uncertain && (input == "cd" || input.starts_with("cd "))
+    }
+
+    pub(crate) fn refresh_directories(&mut self) {
+        let Some(query) = self.cd_query() else {
+            return;
+        };
+        let candidates = self
+            .directory_lookup
+            .as_ref()
+            .map_or_else(Vec::new, |lookup| query.candidates(lookup, MAX_CANDIDATES));
+        if candidates != self.candidates {
+            self.selected = self.selected.and_then(|index| {
+                let selected = self.candidates.get(index)?;
+                candidates
+                    .iter()
+                    .position(|candidate| candidate == selected)
+            });
+            self.candidates = candidates;
         }
     }
 
@@ -125,8 +174,14 @@ impl TerminalCompletionState {
     }
 
     fn refresh(&mut self, categories: &[QuickCommandCategory]) {
-        self.candidates = matching_candidates(&self.input, categories);
+        self.directory_dismissed = false;
         self.selected = None;
+        if self.cd_query().is_some() {
+            self.refresh_directories();
+        } else {
+            self.directory_lookup = None;
+            self.candidates = matching_candidates(&self.input, categories);
+        }
     }
 }
 
@@ -432,5 +487,64 @@ mod tests {
 
         state.clear();
         assert!(state.input.is_empty());
+    }
+
+    #[test]
+    fn cd_history_replaces_the_argument_without_sending_enter() {
+        use crate::app::terminal_directory_completion::{DirectoryLookup, LookupKey};
+
+        let mut state = TerminalCompletionState::default();
+        state.push_text("cd pro", &[]);
+        state.directory_lookup = Some(DirectoryLookup::new(LookupKey {
+            parent: Some("/home/dev".into()),
+            sftp: None,
+        }));
+        let lookup = state.directory_lookup.as_mut().unwrap();
+        lookup.directories = vec!["projects".into()];
+        lookup.history = vec!["/home/dev/projects".into(), "/srv/projects".into()];
+        state.refresh_directories();
+
+        assert_eq!(state.candidates().len(), 2);
+        assert_eq!(state.candidates()[0].command, "cd projects");
+        assert_eq!(state.candidates()[1].command, "cd /srv/projects");
+        let mut relative = state.clone();
+        assert_eq!(
+            relative.accept_selected_or_first().as_deref(),
+            Some("jects && pwd")
+        );
+        assert_eq!(relative.input, "cd projects && pwd");
+        assert_eq!(state.accept_selected(), None);
+        state.select(1);
+        assert_eq!(
+            state.accept_selected().as_deref(),
+            Some("\u{15}cd /srv/projects && pwd")
+        );
+        assert_eq!(state.input, "cd /srv/projects && pwd");
+        assert!(state.is_cd_command());
+        assert!(!state.is_visible());
+    }
+
+    #[test]
+    fn cd_lookup_does_not_reopen_a_dismissed_or_uncertain_line() {
+        use crate::app::terminal_directory_completion::{DirectoryLookup, LookupKey};
+
+        let mut state = TerminalCompletionState::default();
+        state.push_text("cd ", &[]);
+        state.directory_lookup = Some(DirectoryLookup::new(LookupKey {
+            parent: None,
+            sftp: None,
+        }));
+        state.dismiss();
+        state.directory_lookup.as_mut().unwrap().history = vec!["/srv/projects".into()];
+        state.refresh_directories();
+        assert!(!state.is_visible());
+
+        state.push_text("pro", &[]);
+        state.refresh_directories();
+        assert!(state.is_visible());
+        state.invalidate();
+        state.push_text("cd ", &[]);
+        state.refresh_directories();
+        assert!(!state.is_visible());
     }
 }

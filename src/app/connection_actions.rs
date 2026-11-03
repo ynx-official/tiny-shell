@@ -280,6 +280,7 @@ impl TinyShell {
                 selected_path: None,
                 selected_entries: std::collections::HashSet::new(),
                 home_dir: String::new(),
+                home_confirmed: false,
                 follow_terminal_cwd: self.config.sftp_follow_terminal_cwd(),
                 initial_terminal_cwd_synced: false,
                 latency_ms: None,
@@ -454,6 +455,11 @@ impl TinyShell {
         self.remote_desktop_surfaces.remove(tab_id);
 
         let tab_kind = self.window_state_mut().workspace_state_mut().tabs_mut()[ix].kind;
+        if let Some(report) =
+            &mut self.window_state_mut().workspace_state_mut().tabs_mut()[ix].directory_report
+        {
+            **report = Default::default();
+        }
         let is_ssh = tab_kind == crate::terminal::TabKind::Ssh;
         let session = self.window_state_mut().workspace_state_mut().tabs_mut()[ix]
             .session
@@ -568,6 +574,8 @@ impl TinyShell {
                         && let Some(sftp) = group.sftp.as_mut()
                     {
                         sftp.status = rust_i18n::t!("sftp_connecting").to_string();
+                        sftp.home_dir.clear();
+                        sftp.home_confirmed = false;
                         sftp.timezone = Default::default();
                     }
                 }

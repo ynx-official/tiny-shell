@@ -1,0 +1,2 @@
+# This script is embedded and sent to Bash on the remote host.
+/src/backend/ssh/command_history.bash text eol=lf

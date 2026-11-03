@@ -10,6 +10,10 @@ const CONTROL_QUEUE_CAPACITY: usize = 1_024;
 #[derive(Debug)]
 pub enum SftpCommand {
     ListDir(String),
+    CompletionDirectories {
+        path: String,
+        reply: tokio::sync::oneshot::Sender<Vec<String>>,
+    },
     ListDirectoryTree(String),
     MeasureLatency,
     Download {

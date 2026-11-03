@@ -632,9 +632,9 @@ impl TinyShell {
                 && !event.keystroke.modifiers.function
                 && !event.keystroke.modifiers.platform
             {
-                self.send_terminal_input(text.as_bytes().to_vec(), window, cx);
-                if !event.keystroke.modifiers.alt {
-                    self.track_terminal_completion_text(text);
+                let sent = self.send_terminal_input(text.as_bytes().to_vec(), window, cx);
+                if sent && !event.keystroke.modifiers.alt {
+                    self.track_terminal_completion_text(text, cx);
                     cx.notify();
                 } else {
                     self.invalidate_active_terminal_completion();
@@ -660,13 +660,13 @@ impl TinyShell {
             let submits_command = bytes == b"\r" || bytes == b"\n";
             let sent = tab.send_backend(BackendCommand::Input(bytes));
             if !sent {
-                self.clear_active_terminal_completion();
+                self.invalidate_active_terminal_completion();
             } else if submits_command {
                 self.submit_terminal_completion();
             } else if let Some(text) = completion_text {
-                self.track_terminal_completion_text(&text);
+                self.track_terminal_completion_text(&text, cx);
             } else {
-                self.update_terminal_completion_for_key(event);
+                self.update_terminal_completion_for_key(event, cx);
             }
             window.prevent_default();
             cx.stop_propagation();
@@ -701,25 +701,17 @@ impl TinyShell {
             .to_vec()
     }
 
-    fn track_terminal_completion_text(&mut self, text: &str) {
+    fn track_terminal_completion_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let Some(tab_id) = self.active_ssh_completion_tab_id() else {
             return;
         };
         let categories = self.quick_command_categories_for_completion();
-        let state = self.terminal_completions.entry(tab_id).or_default();
+        let state = self.terminal_completions.entry(tab_id.clone()).or_default();
         if text.chars().any(char::is_control) {
             state.invalidate();
         } else {
             state.push_text(text, &categories);
-        }
-    }
-
-    fn clear_active_terminal_completion(&mut self) {
-        let Some(tab_id) = self.active_ssh_completion_tab_id() else {
-            return;
-        };
-        if let Some(state) = self.terminal_completions.get_mut(&tab_id) {
-            state.clear();
+            self.refresh_terminal_directory_completion(&tab_id, cx);
         }
     }
 
@@ -740,7 +732,14 @@ impl TinyShell {
         let Some(state) = self.terminal_completions.get_mut(&tab_id) else {
             return;
         };
+        let directory_may_change = state.is_cd_command();
         let ids = state.submit(&categories);
+        if directory_may_change
+            && let Some(tab) = self.terminal_tab_mut(&tab_id)
+            && let Some(report) = &mut tab.directory_report
+        {
+            report.forget_path();
+        }
         if self
             .config
             .record_quick_command_usage(&ids, &self.command_usage_writer)
@@ -750,12 +749,12 @@ impl TinyShell {
         }
     }
 
-    fn update_terminal_completion_for_key(&mut self, event: &KeyDownEvent) {
+    fn update_terminal_completion_for_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let Some(tab_id) = self.active_ssh_completion_tab_id() else {
             return;
         };
         let categories = self.quick_command_categories_for_completion();
-        let state = self.terminal_completions.entry(tab_id).or_default();
+        let state = self.terminal_completions.entry(tab_id.clone()).or_default();
         let modifiers = event.keystroke.modifiers;
         let has_modifiers = modifiers.shift
             || modifiers.control
@@ -765,6 +764,7 @@ impl TinyShell {
 
         if !has_modifiers && event.keystroke.key == "backspace" {
             state.backspace(&categories);
+            self.refresh_terminal_directory_completion(&tab_id, cx);
         } else if modifiers.control
             && !modifiers.alt
             && !modifiers.platform
@@ -838,6 +838,7 @@ impl TinyShell {
         let Some(tab_id) = self.active_ssh_completion_tab_id() else {
             return false;
         };
+        self.refresh_terminal_directory_completion(&tab_id, cx);
         let Some(suffix) = self
             .terminal_completions
             .get_mut(&tab_id)
@@ -856,8 +857,8 @@ impl TinyShell {
             window.prevent_default();
             cx.stop_propagation();
             cx.notify();
-        } else {
-            self.send_terminal_input(suffix.into_bytes(), window, cx);
+        } else if !self.send_terminal_input(suffix.into_bytes(), window, cx) {
+            self.invalidate_active_terminal_completion();
         }
         true
     }
@@ -866,6 +867,7 @@ impl TinyShell {
         &mut self,
         tab_id: &str,
         index: usize,
+        command: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -875,6 +877,13 @@ impl TinyShell {
         let Some(state) = self.terminal_completions.get_mut(tab_id) else {
             return false;
         };
+        if !state
+            .candidates()
+            .get(index)
+            .is_some_and(|candidate| candidate.command == command)
+        {
+            return false;
+        }
         state.select(index);
         self.accept_active_terminal_completion(false, window, cx)
     }
@@ -886,6 +895,7 @@ impl TinyShell {
         cx: &mut Context<Self>,
     ) {
         if !self.accept_active_terminal_completion(true, window, cx) {
+            self.invalidate_active_terminal_completion();
             self.send_terminal_input(vec![b'\t'], window, cx);
         }
     }
@@ -896,6 +906,7 @@ impl TinyShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.invalidate_active_terminal_completion();
         self.send_terminal_input(b"\x1b[Z".to_vec(), window, cx);
     }
 
@@ -904,12 +915,12 @@ impl TinyShell {
         bytes: Vec<u8>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(active_id) = self.preferred_terminal_tab_id() else {
-            return;
+            return false;
         };
         let Some(tab) = self.terminal_tab_mut(&active_id) else {
-            return;
+            return false;
         };
 
         if tab.display_offset() > 0 {
@@ -917,10 +928,11 @@ impl TinyShell {
         }
 
         tab.clear_selection();
-        tab.send_backend(BackendCommand::Input(bytes));
+        let sent = tab.send_backend(BackendCommand::Input(bytes));
         window.prevent_default();
         cx.stop_propagation();
         cx.notify();
+        sent
     }
 
     pub(crate) fn active_terminal_selection_text(&self) -> Option<String> {
@@ -996,9 +1008,9 @@ impl TinyShell {
             tab.scroll_to_bottom();
         }
         tab.clear_selection();
-        tab.paste_text(text);
-        if let Some(text) = completion_text {
-            self.track_terminal_completion_text(&text);
+        let sent = tab.paste_text(text);
+        if sent && let Some(text) = completion_text {
+            self.track_terminal_completion_text(&text, cx);
         } else {
             self.invalidate_active_terminal_completion();
         }
@@ -1048,7 +1060,7 @@ impl TinyShell {
         let Some(active_id) = self.preferred_terminal_tab_id() else {
             return;
         };
-        {
+        let sent = {
             let Some(tab) = self.terminal_tab_mut(&active_id) else {
                 return;
             };
@@ -1057,10 +1069,14 @@ impl TinyShell {
                 tab.scroll_to_bottom();
             }
             tab.clear_selection();
-            tab.send_backend(BackendCommand::Input(text.as_bytes().to_vec()));
-        }
+            tab.send_backend(BackendCommand::Input(text.as_bytes().to_vec()))
+        };
         self.terminal_marked_text = None;
-        self.track_terminal_completion_text(text);
+        if sent {
+            self.track_terminal_completion_text(text, cx);
+        } else {
+            self.invalidate_active_terminal_completion();
+        }
         window.invalidate_character_coordinates();
         cx.notify();
     }

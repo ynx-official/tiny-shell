@@ -736,6 +736,9 @@ impl TinyShell {
                             })),
                     )
                     .child(
+                        crate::app::command_history::trigger(self, cx.entity(), window, cx),
+                    )
+                    .child(
                         Button::new("tab-bar-more")
                             .secondary()
                             .small()
@@ -1156,6 +1159,7 @@ impl TinyShell {
             |list, (index, candidate)| {
                 let prefix = candidate.command[..candidate.matched_prefix_bytes].to_string();
                 let suffix = candidate.command[candidate.matched_prefix_bytes..].to_string();
+                let command = candidate.command;
                 let tab_id = tab_id.to_string();
                 let focus_handle = this.focus_handle.clone();
                 let is_selected = selected == Some(index);
@@ -1175,7 +1179,9 @@ impl TinyShell {
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
                                 this.focus_pane_with_id(tab_id.clone());
-                                this.accept_terminal_completion_at(&tab_id, index, window, cx);
+                                this.accept_terminal_completion_at(
+                                    &tab_id, index, &command, window, cx,
+                                );
                                 focus_handle.focus(window, cx);
                             }),
                         )

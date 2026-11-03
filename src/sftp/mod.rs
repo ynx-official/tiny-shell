@@ -158,6 +158,23 @@ impl SftpRuntime<'_> {
             }
             SftpCommand::MeasureLatency => self.handle_measure_latency().await,
             SftpCommand::ListDir(path) => self.handle_list_dir(path).await,
+            SftpCommand::CompletionDirectories { path, mut reply } => {
+                // Completion never changes the SFTP browser or reports an operation error.
+                tokio::select! {
+                    biased;
+                    _ = reply.closed() => {}
+                    result = list_dir_impl(self.sftp, &path) => {
+                        if let Ok(entries) = result {
+                            let directories = entries.into_iter()
+                                .filter(|entry| entry.is_dir)
+                                .map(|entry| entry.name)
+                                .collect();
+                            let _ = reply.send(directories);
+                        }
+                    }
+                }
+                true
+            }
             SftpCommand::ListDirectoryTree(path) => self.handle_list_directory_tree(path).await,
             SftpCommand::Download { remote, local_dir } => {
                 self.handle_download(remote, local_dir).await
@@ -1380,6 +1397,7 @@ async fn run_sftp(
             .as_millis()
             .min(u128::from(u64::MAX)) as u64
     });
+    let home_confirmed = home_result.as_ref().is_ok_and(|path| path.starts_with('/'));
     let home = home_result.unwrap_or_else(|_| "/".to_string());
     let home = normalize_remote_directory_path(home);
 
@@ -1390,7 +1408,9 @@ async fn run_sftp(
 
     let _ = events.send(BackendEvent::SftpHome {
         tab_id: tab_id.clone(),
+        connection_id,
         home: home.clone(),
+        home_confirmed,
     });
 
     if let Ok(entries) = list_dir_impl(&sftp, "/").await {

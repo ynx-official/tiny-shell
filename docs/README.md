@@ -1,9 +1,11 @@
 # TinyShell 文档索引
 
 > 状态：Approved
-> 最后更新：2026-10-30
+> 最后更新：2026-11-03
 
 ## 设计
+
+- [SSH 历史命令](02-design/ssh-command-history.md)：Review。右上角浮层、Bash 自动采集、按连接加密留存和重连验收步骤。
 
 - [在线更新线路选择](02-design/update-routes.md)：Review；自动择优、固定线路、多条自定义线路及保存反馈、手动测速、可信清单与下载切换；已随 v2.3.0 构建发布，功能交互待手动验收。
 

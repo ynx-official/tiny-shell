@@ -1,4 +1,16 @@
-pub(super) fn parse_path_from_title(title: &str, home_dir: &str) -> Option<String> {
+use crate::terminal::{SftpUiState, directory_report::DirectoryReport};
+
+pub(super) fn sftp_sync_path<'a>(
+    report: &'a DirectoryReport,
+    sftp: &SftpUiState,
+) -> Option<&'a str> {
+    if sftp.home_dir.is_empty() || (sftp.initial_terminal_cwd_synced && !sftp.follow_terminal_cwd) {
+        return None;
+    }
+    report.resolved.as_deref()
+}
+
+pub(super) fn resolve_title_path(title: &str, home_dir: Option<&str>) -> Option<String> {
     const CWD_MARKERS: [&str; 2] = ["TINY_SHELL_CWD:", "ASHELL_CWD:"];
     let title = title.trim();
     let path_part = CWD_MARKERS
@@ -22,9 +34,9 @@ pub(super) fn parse_path_from_title(title: &str, home_dir: &str) -> Option<Strin
     if path_part.starts_with('/') {
         Some(path_part.to_string())
     } else if path_part == "~" {
-        Some(home_dir.to_string())
+        home_dir.map(str::to_owned)
     } else if let Some(rest) = path_part.strip_prefix("~/") {
-        let home = home_dir.trim_end_matches('/');
+        let home = home_dir?.trim_end_matches('/');
         Some(format!("{home}/{rest}"))
     } else {
         None
@@ -37,7 +49,29 @@ fn looks_like_terminal_path(candidate: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_path_from_title;
+    use super::*;
+
+    fn parse_path_from_title(title: &str, home_dir: &str) -> Option<String> {
+        resolve_title_path(title, Some(home_dir))
+    }
+
+    #[test]
+    fn sftp_uses_the_reported_directory_and_honors_the_follow_toggle_after_initial_sync() {
+        let mut report = DirectoryReport::default();
+        report.resolved = Some("/srv/first".into());
+        let mut sftp = SftpUiState::default();
+        assert_eq!(sftp_sync_path(&report, &sftp), None);
+
+        sftp.home_dir = "/home/user".into();
+        assert_eq!(sftp_sync_path(&report, &sftp), Some("/srv/first"));
+        sftp.initial_terminal_cwd_synced = true;
+        report.resolved = Some("/srv/second".into());
+        assert_eq!(sftp_sync_path(&report, &sftp), None);
+        sftp.follow_terminal_cwd = true;
+        assert_eq!(sftp_sync_path(&report, &sftp), Some("/srv/second"));
+        report.forget_path();
+        assert_eq!(sftp_sync_path(&report, &sftp), None);
+    }
 
     #[test]
     fn parses_absolute_terminal_path() {
@@ -86,5 +120,14 @@ mod tests {
     #[test]
     fn rejects_titles_without_a_remote_path() {
         assert_eq!(parse_path_from_title("user@host", "/home/user"), None);
+    }
+
+    #[test]
+    fn requires_a_reported_home_before_expanding_a_title_with_tilde() {
+        assert_eq!(super::resolve_title_path("user@host:~/src", None), None);
+        assert_eq!(
+            super::resolve_title_path("user@host:/srv/~name", None).as_deref(),
+            Some("/srv/~name")
+        );
     }
 }

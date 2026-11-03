@@ -1,4 +1,6 @@
+pub(crate) mod command_history;
 pub(crate) mod custom_blocks;
+pub(crate) mod directory_report;
 pub(crate) mod element;
 pub(crate) mod highlight;
 pub(crate) mod input;
@@ -271,7 +273,9 @@ pub(crate) enum BackendEvent {
     },
     SftpHome {
         tab_id: String,
+        connection_id: uuid::Uuid,
         home: String,
+        home_confirmed: bool,
     },
     TransferProgress {
         tab_id: String,
@@ -963,6 +967,7 @@ pub(crate) struct TerminalTab {
     /// `BackendEvent::Closed` from the previous backend after a retry.
     pub backend_generation: u64,
     pub session: Option<Session>,
+    pub(crate) directory_report: Option<Box<directory_report::DirectoryReport>>,
     processor: Processor,
     term: Term<TerminalListener>,
     pending_title: Arc<Mutex<Option<String>>>,
@@ -1079,6 +1084,7 @@ pub(crate) struct SftpUiState {
     pub selected_path: Option<String>,
     pub selected_entries: std::collections::HashSet<String>,
     pub home_dir: String,
+    pub home_confirmed: bool,
     pub follow_terminal_cwd: bool,
     pub initial_terminal_cwd_synced: bool,
     pub latency_ms: Option<u64>,
@@ -1178,6 +1184,7 @@ impl TerminalTab {
             disconnected_reason: None,
             backend_generation: 1,
             session: None,
+            directory_report: (kind == TabKind::Ssh).then(Box::default),
             processor: Processor::new(),
             term,
             pending_title,
@@ -1564,7 +1571,7 @@ impl TerminalTab {
         }
     }
 
-    pub fn paste_text(&mut self, text: &str) {
+    pub fn paste_text(&mut self, text: &str) -> bool {
         let bracketed = self.term.mode().contains(TermMode::BRACKETED_PASTE);
         let paste_text = normalize_terminal_paste(text);
 
@@ -1577,7 +1584,7 @@ impl TerminalTab {
             bytes.extend_from_slice(b"\x1b[201~");
         }
 
-        self.send_backend(BackendCommand::Input(bytes));
+        self.send_backend(BackendCommand::Input(bytes))
     }
 }
 

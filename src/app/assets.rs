@@ -4,6 +4,10 @@ use std::borrow::Cow;
 pub(crate) struct Assets;
 const APP_ICONS: &[(&str, &[u8])] = &[
     (
+        "icons/command-history.svg",
+        include_bytes!("../../assets/icons/command-history.svg"),
+    ),
+    (
         "icons/ai-sparkles.svg",
         include_bytes!("../../assets/icons/ai-sparkles.svg"),
     ),
