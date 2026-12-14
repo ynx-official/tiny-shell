@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::session::{
-    config::{ConfigStore, DeletedConnectionGroup, DeletedSession, Session},
+    config::{ConfigStore, ConnectionType, DeletedConnectionGroup, DeletedSession, Session},
     connection_catalog::{self, ConnectionSortKey},
 };
 
@@ -125,7 +125,11 @@ impl ConnectionManagerState {
         Some(index)
     }
 
-    pub fn set_query(&mut self, query: String) {
+    pub fn set_query(&mut self, query: String) -> bool {
+        let query = query.trim().to_lowercase();
+        if query == self.query {
+            return false;
+        }
         let was_empty = self.query.is_empty();
         let is_empty = query.is_empty();
         if was_empty != is_empty {
@@ -137,7 +141,8 @@ impl ConnectionManagerState {
                 self.previous_expanded = Some(self.expanded.clone());
             }
         }
-        self.query = query.trim().to_lowercase();
+        self.query = query;
+        true
     }
 
     pub fn toggle_deleted(&mut self) {
@@ -154,24 +159,54 @@ impl ConnectionManagerState {
         self.selected = Some(node);
     }
 
-    pub fn visible_nodes(&self, config: &ConfigStore) -> Vec<ConnectionTreeNode> {
-        let mut sessions = config.sessions().to_vec();
-        connection_catalog::sort_sessions(&mut sessions, self.sort.into(), self.descending);
-
-        let groups = visible_groups(config.connection_groups(), &sessions, &self.query);
-        let mut nodes = Vec::new();
-        for group in groups.iter().filter(|group| group_depth(group) == 0) {
-            self.append_group(&mut nodes, group, &groups, &sessions, config);
-        }
-        for session in sessions.iter().filter(|session| session.group.is_none()) {
-            if session_matches(session, &self.query) {
-                nodes.push(ConnectionTreeNode::Session {
-                    id: ConnectionNodeId::Session(session.id.clone()),
-                    session_id: session.id.clone(),
-                    depth: 0,
-                });
+    pub(super) fn ssh_nodes(&self, config: &ConfigStore) -> Vec<ConnectionTreeNode> {
+        let sessions: Vec<_> = config
+            .sessions()
+            .iter()
+            .filter(|session| session.connection_type == ConnectionType::Ssh)
+            .filter(|session| {
+                session_matches(session, &self.query)
+                    || session.port.to_string().contains(&self.query)
+                    || session
+                        .group
+                        .as_ref()
+                        .is_some_and(|group| group.to_lowercase().contains(&self.query))
+            })
+            .cloned()
+            .collect();
+        // Keep ancestors of matching SSH sessions, including collapsed ones.
+        // A group containing only RDP sessions is not an SSH destination.
+        let mut paths = BTreeSet::new();
+        for session in &sessions {
+            let mut path = session.group.as_deref();
+            while let Some(group) = path {
+                if !paths.insert(group) {
+                    break;
+                }
+                path = group.rsplit_once('/').map(|(parent, _)| parent);
             }
         }
+        let mut groups = config
+            .connection_groups()
+            .iter()
+            .filter(|group| paths.remove(group.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        // Imports can carry a session path without a separate group entry.
+        // Preserve configured ordering first, then synthesize any missing paths.
+        groups.extend(paths.into_iter().map(str::to_owned));
+        self.session_nodes(&groups, sessions)
+    }
+
+    pub fn visible_nodes(&self, config: &ConfigStore) -> Vec<ConnectionTreeNode> {
+        let groups = visible_groups(config.connection_groups(), config.sessions(), &self.query);
+        let sessions = config
+            .sessions()
+            .iter()
+            .filter(|session| session_matches(session, &self.query))
+            .cloned()
+            .collect();
+        let mut nodes = self.session_nodes(&groups, sessions);
         if self.show_deleted {
             append_deleted_nodes(
                 &mut nodes,
@@ -182,13 +217,32 @@ impl ConnectionManagerState {
         nodes
     }
 
+    fn session_nodes(
+        &self,
+        groups: &[String],
+        mut sessions: Vec<Session>,
+    ) -> Vec<ConnectionTreeNode> {
+        connection_catalog::sort_sessions(&mut sessions, self.sort.into(), self.descending);
+        let mut nodes = Vec::new();
+        for group in groups.iter().filter(|group| group_depth(group) == 0) {
+            self.append_group(&mut nodes, group, groups, &sessions);
+        }
+        for session in sessions.iter().filter(|session| session.group.is_none()) {
+            nodes.push(ConnectionTreeNode::Session {
+                id: ConnectionNodeId::Session(session.id.clone()),
+                session_id: session.id.clone(),
+                depth: 0,
+            });
+        }
+        nodes
+    }
+
     fn append_group(
         &self,
         nodes: &mut Vec<ConnectionTreeNode>,
         group: &str,
         groups: &[String],
         sessions: &[Session],
-        config: &ConfigStore,
     ) {
         let depth = group_depth(group);
         let expanded = if self.query.is_empty() {
@@ -209,18 +263,18 @@ impl ConnectionManagerState {
         for child in groups.iter().filter(|candidate| {
             candidate.starts_with(&prefix) && !candidate[prefix.len()..].contains('/')
         }) {
-            self.append_group(nodes, child, groups, sessions, config);
+            self.append_group(nodes, child, groups, sessions);
         }
-        for session in sessions.iter().filter(|session| {
-            session.group.as_deref() == Some(group) && session_matches(session, &self.query)
-        }) {
+        for session in sessions
+            .iter()
+            .filter(|session| session.group.as_deref() == Some(group))
+        {
             nodes.push(ConnectionTreeNode::Session {
                 id: ConnectionNodeId::Session(session.id.clone()),
                 session_id: session.id.clone(),
                 depth: depth + 1,
             });
         }
-        let _ = config;
     }
 }
 
@@ -335,6 +389,73 @@ mod tests {
     }
 
     #[test]
+    fn proxy_picker_shows_only_ssh_groups_and_searches_hidden_descendants() {
+        let mut config = ConfigStore::in_memory();
+        for group in ["Fleet", "Fleet/West", "Desktops", "Empty"] {
+            config.add_connection_group(group.into());
+        }
+        let mut ssh = session("Gateway", Some("Fleet/West"));
+        ssh.host = "relay.example.test".into();
+        ssh.port = 2208;
+        ssh.user = "operator".into();
+        config.upsert(ssh);
+        config.upsert(session("Ungrouped", None));
+        let mut rdp = session("RDP", Some("Desktops"));
+        rdp.connection_type = crate::session::config::ConnectionType::Rdp;
+        config.upsert(rdp);
+        let mut tree = ConnectionManagerState::default();
+        let collapsed = tree.ssh_nodes(&config);
+        assert_eq!(collapsed.len(), 2);
+        assert_eq!(*collapsed[0].id(), ConnectionNodeId::Group("Fleet".into()));
+        assert_eq!(
+            *collapsed[1].id(),
+            ConnectionNodeId::Session("Ungrouped".into())
+        );
+        tree.toggle_group("Fleet");
+        for query in ["gateway", "WEST", "relay.example", "OPERator", "2208"] {
+            tree.set_query(query.to_owned());
+            let visible = tree.ssh_nodes(&config);
+            assert_eq!(visible.len(), 3, "{query}");
+            assert_eq!(
+                *visible[2].id(),
+                ConnectionNodeId::Session("Gateway".into())
+            );
+        }
+        tree.set_query("RDP".into());
+        assert!(tree.ssh_nodes(&config).is_empty());
+        assert!(
+            tree.visible_nodes(&config)
+                .iter()
+                .any(|n| *n.id() == ConnectionNodeId::Session("RDP".into()))
+        );
+        tree.set_query(String::new());
+        assert!(tree.expanded.contains("Fleet"));
+        assert!(!tree.expanded.contains("Fleet/West"));
+    }
+
+    #[test]
+    fn proxy_picker_keeps_saved_ssh_even_if_a_group_was_omitted_on_import() {
+        let mut config = ConfigStore::in_memory();
+        config.upsert(session("gateway", Some("Imported/Office")));
+        let mut tree = ConnectionManagerState::default();
+        tree.set_query("gateway".into());
+        let ids = tree
+            .ssh_nodes(&config)
+            .into_iter()
+            .map(|n| n.id().clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                ConnectionNodeId::Group("Imported".into()),
+                ConnectionNodeId::Group("Imported/Office".into()),
+                ConnectionNodeId::Session("gateway".into()),
+            ]
+        );
+        assert!(config.connection_groups().is_empty());
+    }
+
+    #[test]
     fn search_keeps_matching_ancestor_and_expands_it() {
         let mut config = ConfigStore::in_memory();
         config.add_connection_group("prod".to_string());
@@ -356,6 +477,16 @@ mod tests {
         state.set_query("db".to_string());
         state.expanded.clear();
         state.set_query(String::new());
+        assert!(state.expanded.contains("prod"));
+    }
+
+    #[test]
+    fn whitespace_only_search_restores_collapsed_and_expanded_groups() {
+        let mut state = ConnectionManagerState::default();
+        state.expanded.insert("prod".into());
+        state.set_query("gateway".into());
+        state.expanded.clear();
+        state.set_query("   ".into());
         assert!(state.expanded.contains("prod"));
     }
 

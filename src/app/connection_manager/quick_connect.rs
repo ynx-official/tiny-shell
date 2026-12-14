@@ -16,7 +16,7 @@ use gpui_component::{
 use rust_i18n::t;
 
 use super::state::{ConnectionManagerState, ConnectionNodeId, ConnectionTreeNode};
-use crate::TinyShell;
+use crate::{TinyShell, session::config::ConnectionType};
 
 const HEADER_HEIGHT: f32 = 48.;
 const SEARCH_HEIGHT: f32 = 38.;
@@ -92,7 +92,7 @@ fn column_cell(value: String, width: f32) -> gpui::Div {
         .child(value)
 }
 
-fn connection_address(host: &str, port: u16) -> String {
+pub(in crate::app) fn connection_address(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
     } else {
@@ -119,9 +119,16 @@ fn key_hint(key: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// This picker owns only transient UI state. Connection data and opening stay with its owner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Terminal,
+    ProxyExit,
+}
+
+/// The two triggers share keyboard, search and tree semantics but not selection or focus.
 struct QuickConnect {
     owner: Entity<TinyShell>,
+    purpose: Purpose,
     input: Entity<InputState>,
     tree: ConnectionManagerState,
     scroll: ScrollHandle,
@@ -130,15 +137,27 @@ struct QuickConnect {
 }
 
 impl QuickConnect {
-    fn new(owner: Entity<TinyShell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        owner: Entity<TinyShell>,
+        purpose: Purpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| {
-            crate::app::localization::localized_input(window, cx, || {
-                t!("quick_connection_search_hint").to_string()
+            crate::app::localization::localized_input(window, cx, move || {
+                match purpose {
+                    Purpose::Terminal => t!("quick_connection_search_hint"),
+                    Purpose::ProxyExit => t!("proxy_picker_hint"),
+                }
+                .to_string()
             })
         });
         let search = cx.subscribe(&input, |this, input, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.tree.set_query(input.read(cx).value().to_string());
+            // Opening the picker also clears the input. The resulting event
+            // must not discard the current SSH selection restored on open.
+            if matches!(event, InputEvent::Change)
+                && this.tree.set_query(input.read(cx).value().to_string())
+            {
                 this.tree.selected = None;
                 this.scroll.scroll_to_item(0);
                 cx.notify();
@@ -149,11 +168,20 @@ impl QuickConnect {
         // even while the popover is closed. This uncached child renders with its parent.
         Self {
             owner,
+            purpose,
             input,
             tree: ConnectionManagerState::default(),
             scroll: ScrollHandle::new(),
             popover: None,
             _search_subscription: search,
+        }
+    }
+
+    fn nodes(&self, cx: &App) -> Vec<ConnectionTreeNode> {
+        let config = &self.owner.read(cx).config;
+        match self.purpose {
+            Purpose::Terminal => self.tree.visible_nodes(config),
+            Purpose::ProxyExit => self.tree.ssh_nodes(config),
         }
     }
 
@@ -173,8 +201,10 @@ impl QuickConnect {
             ConnectionNodeId::Session(id) => {
                 // Dismiss first so focus restoration cannot steal focus from a new tab or prompt.
                 self.dismiss(window, cx);
-                self.owner
-                    .update(cx, |owner, cx| owner.connect_saved_session(id, window, cx));
+                self.owner.update(cx, |owner, cx| match self.purpose {
+                    Purpose::Terminal => owner.connect_saved_session(id, window, cx),
+                    Purpose::ProxyExit => owner.select_proxy_session(id, window, cx),
+                });
             }
             _ => {}
         }
@@ -183,8 +213,15 @@ impl QuickConnect {
 
 impl Render for QuickConnect {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let nodes = self.tree.visible_nodes(&self.owner.read(cx).config);
-        let count = self.owner.read(cx).config.sessions().len();
+        let nodes = self.nodes(cx);
+        let sessions = self.owner.read(cx).config.sessions();
+        let count = match self.purpose {
+            Purpose::Terminal => sessions.len(),
+            Purpose::ProxyExit => sessions
+                .iter()
+                .filter(|s| s.connection_type == ConnectionType::Ssh)
+                .count(),
+        };
         let width = popover_width(f32::from(window.viewport_size().width));
         let popover_top = self
             .owner
@@ -192,11 +229,16 @@ impl Render for QuickConnect {
             .tab_bar_bounds
             .map(|bounds| f32::from(bounds.bottom()) + 8.)
             .unwrap_or(48.);
-        let height = list_height(
-            &nodes,
-            f32::from(window.viewport_size().height),
-            popover_top,
-        );
+        let viewport = f32::from(window.viewport_size().height);
+        let height = match self.purpose {
+            Purpose::Terminal => list_height(&nodes, viewport, popover_top),
+            Purpose::ProxyExit => list_height(
+                &nodes,
+                viewport,
+                (popover_top + 96.).min((viewport - POPOVER_CHROME_HEIGHT - 112.).max(8.)),
+            )
+            .min(384.),
+        };
         let columns = ConnectionColumns::new(width);
         let search_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let rows = nodes
@@ -343,14 +385,14 @@ impl Render for QuickConnect {
                 match key {
                     "escape" => this.dismiss(window, cx),
                     "up" | "down" => {
-                        let nodes = this.tree.visible_nodes(&this.owner.read(cx).config);
+                        let nodes = this.nodes(cx);
                         if let Some(index) = this.tree.select_relative(&nodes, key == "up") {
                             this.scroll.scroll_to_item(index);
                         }
                         cx.notify();
                     }
                     "enter" => {
-                        let nodes = this.tree.visible_nodes(&this.owner.read(cx).config);
+                        let nodes = this.nodes(cx);
                         let target = nodes
                             .iter()
                             .find(|node| Some(node.id()) == this.tree.selected.as_ref())
@@ -380,7 +422,13 @@ impl Render for QuickConnect {
                                 div()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(t!("quick_connection_title").to_string()),
+                                    .child(
+                                        match self.purpose {
+                                            Purpose::Terminal => t!("quick_connection_title"),
+                                            Purpose::ProxyExit => t!("proxy_choose"),
+                                        }
+                                        .to_string(),
+                                    ),
                             )
                             .child(
                                 div()
@@ -495,7 +543,13 @@ impl Render for QuickConnect {
                             .child(t!("quick_connection_navigate").to_string())
                             .child(div().w(px(4.)))
                             .child(key_hint("↵", cx))
-                            .child(t!("connect").to_string()),
+                            .child(
+                                match self.purpose {
+                                    Purpose::Terminal => t!("connect"),
+                                    Purpose::ProxyExit => t!("proxy_picker_select"),
+                                }
+                                .to_string(),
+                            ),
                     )
                     .child(
                         Button::new("quick-connect-manage")
@@ -515,23 +569,45 @@ impl Render for QuickConnect {
 }
 
 pub(crate) fn trigger(owner: Entity<TinyShell>, window: &mut Window, cx: &mut App) -> Popover {
-    let picker = window.use_keyed_state("quick-connect-picker", cx, |window, cx| {
-        QuickConnect::new(owner, window, cx)
+    let button = Button::new("tab-quick-connections")
+        .ghost()
+        .small()
+        .rounded(px(6.))
+        .icon(IconName::FolderOpen)
+        .tooltip(t!("quick_connection_title").to_string());
+    picker_trigger(owner, Purpose::Terminal, button, window, cx)
+}
+
+pub(in crate::app) fn proxy_trigger(
+    owner: Entity<TinyShell>,
+    button: Button,
+    window: &mut Window,
+    cx: &mut App,
+) -> Popover {
+    picker_trigger(owner, Purpose::ProxyExit, button, window, cx)
+}
+
+fn picker_trigger(
+    owner: Entity<TinyShell>,
+    purpose: Purpose,
+    button: Button,
+    window: &mut Window,
+    cx: &mut App,
+) -> Popover {
+    let (key, id) = match purpose {
+        Purpose::Terminal => ("quick-connect-picker", "tab-quick-connect-popover"),
+        Purpose::ProxyExit => ("proxy-exit-picker", "proxy-exit-popover"),
+    };
+    let picker = window.use_keyed_state(key, cx, |window, cx| {
+        QuickConnect::new(owner, purpose, window, cx)
     });
     let focus = picker.read(cx).input.read(cx).focus_handle(cx);
-    Popover::new("tab-quick-connect-popover")
+    Popover::new(id)
         .appearance(false)
         .anchor(gpui::Anchor::TopLeft)
         .mt(px(8.))
         .track_focus(&focus)
-        .trigger(
-            Button::new("tab-quick-connections")
-                .ghost()
-                .small()
-                .rounded(px(6.))
-                .icon(IconName::FolderOpen)
-                .tooltip(t!("quick_connection_title").to_string()),
-        )
+        .trigger(button)
         .on_open_change({
             let picker = picker.clone();
             move |open, window, cx| {
@@ -541,7 +617,29 @@ pub(crate) fn trigger(owner: Entity<TinyShell>, window: &mut Window, cx: &mut Ap
                         this.tree.selected = None;
                         this.input
                             .update(cx, |input, cx| input.set_value("", window, cx));
-                        this.scroll.scroll_to_item(0);
+                        if purpose == Purpose::ProxyExit {
+                            let owner = this.owner.read(cx);
+                            if let Some(session) =
+                                owner.proxy_selection().and_then(|id| owner.config.get(id))
+                            {
+                                let mut group = session.group.as_deref();
+                                while let Some(path) = group {
+                                    this.tree.expanded.insert(path.to_owned());
+                                    group = path.rsplit_once('/').map(|(parent, _)| parent);
+                                }
+                                this.tree.selected =
+                                    Some(ConnectionNodeId::Session(session.id.clone()));
+                            }
+                        }
+                        let index = this
+                            .tree
+                            .selected
+                            .as_ref()
+                            .and_then(|selected| {
+                                this.nodes(cx).iter().position(|node| node.id() == selected)
+                            })
+                            .unwrap_or(0);
+                        this.scroll.scroll_to_item(index);
                         cx.notify();
                     });
                 }

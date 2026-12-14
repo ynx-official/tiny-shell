@@ -2704,6 +2704,13 @@ impl TinyShell {
                         cx,
                     ))
                     .child(self.render_overview_nav_item(
+                        "overview-sidebar-ssh-proxy",
+                        HomePage::SshProxy,
+                        IconName::Network,
+                        t!("session_proxy").to_string(),
+                        cx,
+                    ))
+                    .child(self.render_overview_nav_item(
                         "overview-sidebar-settings-link",
                         HomePage::Settings,
                         IconName::Settings,

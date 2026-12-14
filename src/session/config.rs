@@ -281,6 +281,10 @@ impl ConfigStore {
             .join("sessions.json"))
     }
 
+    pub(crate) fn network_lock_path(&self) -> PathBuf {
+        self.path.with_extension("network.lock")
+    }
+
     pub fn sessions(&self) -> &[Session] {
         &self.cache.sessions
     }
@@ -1410,6 +1414,25 @@ impl ConfigStore {
 
     pub fn managed_keys(&self) -> &[ManagedKey] {
         &self.cache.managed_keys
+    }
+
+    pub(crate) fn resolve_managed_key(&self, session: &mut Session) {
+        // Resolve managed key reference: fill inline content from the
+        // ManagedKey so the backend can authenticate without the original file.
+        if let Some(mk_id) = &session.managed_key_id {
+            if let Some(mk) = self.get_managed_key(mk_id) {
+                session.private_key_inline = mk.inline_content.clone();
+                session.private_key_path.clear();
+                if session.passphrase.is_empty() {
+                    session.passphrase = mk.passphrase.clone();
+                }
+            } else {
+                tracing::warn!(
+                    "[session] managed key '{}' not found, falling back to explicit key",
+                    mk_id
+                );
+            }
+        }
     }
 
     pub fn get_managed_key(&self, id: &str) -> Option<&ManagedKey> {

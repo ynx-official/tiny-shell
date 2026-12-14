@@ -230,22 +230,7 @@ impl TinyShell {
             );
         }
 
-        // Resolve managed key reference: fill inline content from the
-        // ManagedKey so the backend can authenticate without the original file.
-        if let Some(mk_id) = &session.managed_key_id {
-            if let Some(mk) = self.config.get_managed_key(mk_id) {
-                session.private_key_inline = mk.inline_content.clone();
-                session.private_key_path.clear();
-                if session.passphrase.is_empty() {
-                    session.passphrase = mk.passphrase.clone();
-                }
-            } else {
-                tracing::warn!(
-                    "[session] managed key '{}' not found, falling back to explicit key",
-                    mk_id
-                );
-            }
-        }
+        self.config.resolve_managed_key(&mut session);
 
         let id = Uuid::new_v4().to_string();
         let events = self.backend_events_sender(cx);

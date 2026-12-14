@@ -18,6 +18,20 @@ struct FreeRdpPaths {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=TINY_SHELL_UPDATE_PUBLIC_KEY");
+    println!("cargo:rustc-check-cfg=cfg(tiny_shell_bundled_wintun)");
+    println!("cargo:rerun-if-env-changed=TINY_SHELL_WINTUN_DIR");
+    if target_is_windows()
+        && let Some(dir) = env::var_os("TINY_SHELL_WINTUN_DIR")
+    {
+        let dir = Path::new(&dir);
+        assert!(dir.is_absolute(), "TINY_SHELL_WINTUN_DIR must be absolute");
+        assert_eq!(env::var("CARGO_CFG_TARGET_ARCH").unwrap(), "x86_64");
+        for asset in ["wintun.dll", "wintun-license.txt"] {
+            let path = dir.join(asset);
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+        println!("cargo:rustc-cfg=tiny_shell_bundled_wintun");
+    }
     println!("cargo:rerun-if-changed=native/freerdp/tiny_shell_freerdp.c");
     println!("cargo:rerun-if-changed=native/freerdp/tiny_shell_freerdp.h");
     println!("cargo:rerun-if-env-changed=TINY_SHELL_FREERDP_INCLUDE_DIR");

@@ -23,6 +23,11 @@ freerdp = []
 [dependencies]
 tiny-shell-mcp = { path = "crates/mcp" }
 anyhow = "1"
+tun2proxy = { version = "=0.8.7", default-features = false }
+tun = { version = "0.8.14", features = ["async"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-socks = "0.5"
 alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "fcf32feacb367b75ec84dd40f041e4fd411d3cc1" }
 async-trait = "0.1"
@@ -77,11 +82,16 @@ semver = "1"
 sha1 = "0.10"
 sha2 = "0.10"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rtnetlink = "0.24"
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(windows)'.dependencies]
+tempfile = "3"
 tauri-winrt-notification = "=0.8.1"
 raw-window-handle = "0.6"
 winreg = "0.55"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_SystemInformation", "Win32_Security_Credentials", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-usernotifications = "=0.3.1"
@@ -133,6 +143,7 @@ pkg-config = "0.3"
 winres = "0.1.12"
 
 [dev-dependencies]
+cidr = "0.3"
 gpui = { git = "https://github.com/zed-industries/zed", features = ["test-support"] }
 
 [patch.crates-io]

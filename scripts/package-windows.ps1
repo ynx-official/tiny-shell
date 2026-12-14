@@ -18,10 +18,19 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = "v$($match.Groups[1].Value)"
 }
 
+$wintunDir = $env:TINY_SHELL_WINTUN_DIR
 if (-not $SkipBuild) {
-    cargo build --workspace --locked --release --target $Target
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build failed with exit code $LASTEXITCODE"
+    $previousWintunDir = $wintunDir
+    $wintunDir = Join-Path $root "target\$Target\wintun"
+    & (Join-Path $root 'scripts/windows/stage-wintun.ps1') -Destination $wintunDir
+    try {
+        $env:TINY_SHELL_WINTUN_DIR = $wintunDir
+        cargo build --workspace --locked --release --target $Target
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        $env:TINY_SHELL_WINTUN_DIR = $previousWintunDir
     }
 }
 
@@ -93,6 +102,14 @@ if (-not [string]::IsNullOrWhiteSpace($RuntimeDir)) {
     }
     $runtimeFiles | Copy-Item -Destination $portableDir
 }
+if ([string]::IsNullOrWhiteSpace($wintunDir)) {
+    & (Join-Path $root 'scripts/windows/stage-wintun.ps1') -Destination $portableDir
+} else {
+    Copy-Item -LiteralPath (Join-Path $wintunDir "wintun.dll"), (Join-Path $wintunDir "wintun-license.txt") -Destination $portableDir
+}
+if ((Get-FileHash -LiteralPath (Join-Path $portableDir "wintun.dll")).Hash -ne "E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE") {
+    throw "Unexpected Wintun DLL"
+}
 Compress-Archive -LiteralPath $portableDir -DestinationPath $portableArchive -CompressionLevel Optimal
 
 $innoCandidates = @()
@@ -119,6 +136,7 @@ $isccArgs = @(
     "/DMyAppVersion=$normalizedVersion",
     "/DSourceExe=$sourceExe",
     "/DSourceHelper=$sourceHelper",
+    "/DWintunDir=$portableDir",
     "/DSetupIcon=$setupIcon",
     "/DLicenseFile=$licenseFile",
     "/DOutputDir=$OutputDir",

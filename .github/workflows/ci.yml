@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-14]
+        os: [windows-latest, ubuntu-22.04, macos-15]
 
     steps:
       - uses: actions/checkout@v5
@@ -163,7 +163,7 @@ jobs:
 
   freerdp-macos:
     name: FreeRDP backend (macOS)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
 
@@ -214,10 +214,10 @@ jobs:
           - os: ubuntu-22.04            # build on the oldest supported runner for broader glibc compatibility
             target: x86_64-unknown-linux-gnu
             name: linux-x86_64
-          - os: macos-14               # Apple Silicon
+          - os: macos-15               # Apple Silicon
             target: aarch64-apple-darwin
             name: macos-aarch64
-          - os: macos-14               # Intel (cross-compiled from Apple Silicon to avoid queue delays)
+          - os: macos-15               # Intel (cross-compiled from Apple Silicon to avoid queue delays)
             target: x86_64-apple-darwin
             name: macos-x86_64
 

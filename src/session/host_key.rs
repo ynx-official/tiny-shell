@@ -115,19 +115,27 @@ impl HostKeyVerifier {
     }
 
     fn verify_blocking(&self, server_public_key: &PublicKey) -> Result<KnownHostDecision> {
-        let process_guard = match KNOWN_HOSTS_MUTEX.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
+        let host_label = self.host_label();
+        let read_snapshot = || -> Result<_> {
+            let bytes = read_known_hosts(&self.path)?;
+            let contents = std::str::from_utf8(&bytes).context("known_hosts is not valid UTF-8")?;
+            let decision = classify_known_hosts(contents, &host_label, server_public_key)?;
+            Ok((bytes, decision))
         };
-        let _process_guard = process_guard;
 
         prepare_storage_directory(&self.path)?;
-        let _file_lock = KnownHostsLock::acquire(&self.path)?;
-        let bytes = read_known_hosts(&self.path)?;
-        let contents = std::str::from_utf8(&bytes).context("known_hosts is not valid UTF-8")?;
-        let host_label = self.host_label();
+        // Writers replace the complete file atomically. An existing trust decision
+        // needs only a readable snapshot, even when the lock cannot be created.
+        let (_, decision) = read_snapshot()?;
+        if decision != KnownHostDecision::Unknown {
+            return Ok(decision);
+        }
 
-        match classify_known_hosts(contents, &host_label, server_public_key)? {
+        let _process_guard = KNOWN_HOSTS_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _file_lock = KnownHostsLock::acquire(&self.path)?;
+        // Another connection may have recorded a different key while we waited.
+        let (bytes, decision) = read_snapshot()?;
+        match decision {
             KnownHostDecision::Unknown => {
                 let updated = append_known_host(bytes, &host_label, server_public_key)?;
                 write_atomically(&self.path, &updated)?;
@@ -453,7 +461,13 @@ impl KnownHostsLock {
                     thread::sleep(LOCK_RETRY_INTERVAL);
                 }
                 Err(error) => {
-                    return Err(error).context("could not acquire known_hosts lock");
+                    return Err(error).with_context(|| {
+                        t!(
+                            "ssh_host_key_lock_failed",
+                            path = path.display().to_string()
+                        )
+                        .to_string()
+                    });
                 }
             }
         }
@@ -495,6 +509,63 @@ mod tests {
 
     fn key(value: &str) -> Result<PublicKey> {
         value.parse().context("test public key is invalid")
+    }
+
+    #[test]
+    fn known_hosts_verification_survives_an_inaccessible_writer_lock() -> Result<()> {
+        let workspace = crate::session::config::TempWorkspace::initialize_in(
+            std::env::temp_dir().join("tiny-shell-host-key-tests"),
+        )?;
+        let path = workspace.path().join("known_hosts");
+        let first = HostKeyVerifier::in_path("example.test", 2002, path.clone())?;
+        let revoked = HostKeyVerifier::in_path("blocked.test", 22, path.clone())?;
+        let unknown = HostKeyVerifier::in_path("new.test", 22, path.clone())?;
+        let trusted = key(KEY_ONE)?;
+        let contents = format!("[example.test]:2002 {KEY_ONE}\n@revoked blocked.test {KEY_ONE}\n");
+        fs::write(&path, &contents)?;
+        // A directory at the lock path prevents any process from creating the lock file.
+        fs::create_dir(path.with_extension("lock"))?;
+        assert_eq!(first.verify_blocking(&trusted)?, KnownHostDecision::Trusted);
+        assert_eq!(
+            first.verify_blocking(&key(KEY_TWO)?)?,
+            KnownHostDecision::Changed { line: 1 }
+        );
+        assert_eq!(
+            revoked.verify_blocking(&trusted)?,
+            KnownHostDecision::Revoked { line: 2 }
+        );
+        assert!(unknown.verify_blocking(&trusted).is_err());
+        assert_eq!(fs::read_to_string(&path)?, contents);
+        assert!(path.with_extension("lock").is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn first_contact_records_one_key_and_rechecks_on_reconnect() -> Result<()> {
+        let workspace = crate::session::config::TempWorkspace::initialize_in(
+            std::env::temp_dir().join("tiny-shell-host-key-tests"),
+        )?;
+        let path = workspace.path().join("known_hosts");
+        let verifier = HostKeyVerifier::in_path("example.test", 2002, path.clone())?;
+        let trusted = key(KEY_ONE)?;
+        assert_eq!(
+            verifier.verify_blocking(&trusted)?,
+            KnownHostDecision::Added
+        );
+        assert_eq!(
+            verifier.verify_blocking(&trusted)?,
+            KnownHostDecision::Trusted
+        );
+        assert_eq!(
+            verifier.verify_blocking(&key(KEY_TWO)?)?,
+            KnownHostDecision::Changed { line: 1 }
+        );
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            format!("[example.test]:2002 {KEY_ONE}\n")
+        );
+        assert!(!path.with_extension("lock").exists());
+        Ok(())
     }
 
     #[test]

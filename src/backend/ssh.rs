@@ -31,6 +31,10 @@ use crate::{
 };
 
 mod history;
+pub(crate) mod proxy;
+
+// After authentication, concurrent channels each have their own reply receiver.
+type Connection = Arc<client::Handle<ClientHandler>>;
 
 pub(crate) struct SshTerminalRequest {
     tab_id: String,
@@ -114,13 +118,9 @@ async fn wait_for_close(close: &mut watch::Receiver<bool>) {
     }
 }
 
-async fn sample_remote_system_with_handle(
-    handle: Arc<tokio::sync::Mutex<russh::client::Handle<ClientHandler>>>,
-) -> Result<SystemSnapshot> {
+async fn sample_remote_system_with_handle(handle: Connection) -> Result<SystemSnapshot> {
     const MAX_METRICS_OUTPUT_BYTES: usize = 512 * 1024;
     let mut channel = handle
-        .lock()
-        .await
         .channel_open_session()
         .await
         .context("open metrics session")?;
@@ -150,7 +150,7 @@ async fn sample_remote_system_with_handle(
 }
 
 async fn execute_remote_docker(
-    handle: Arc<tokio::sync::Mutex<russh::client::Handle<ClientHandler>>>,
+    handle: Connection,
     request: crate::docker::DockerRequest,
 ) -> crate::docker::DockerResponse {
     let request_timeout = crate::docker::command_spec(&request.operation)
@@ -191,14 +191,12 @@ async fn execute_remote_docker(
 }
 
 async fn execute_remote_docker_command(
-    handle: &Arc<tokio::sync::Mutex<russh::client::Handle<ClientHandler>>>,
+    handle: &Connection,
     spec: &crate::docker::DockerCommandSpec,
 ) -> Result<Vec<u8>> {
     let command = crate::docker::shell_command_from_spec(spec);
     let execute = async {
         let mut channel = handle
-            .lock()
-            .await
             .channel_open_session()
             .await
             .context("open Docker command session")?;
@@ -278,7 +276,12 @@ async fn run_ssh(
     });
 
     let handle = {
-        let connection = connect_and_authenticate(&tab_id, &session, &events, &proxy_config);
+        let connection = connect_and_authenticate(&session, &proxy_config, |text| {
+            let _ = events.send(BackendEvent::Status {
+                tab_id: tab_id.clone(),
+                text,
+            });
+        });
         tokio::pin!(connection);
         tokio::select! {
             biased;
@@ -292,7 +295,7 @@ async fn run_ssh(
             result = &mut connection => result?,
         }
     };
-    let handle = Arc::new(tokio::sync::Mutex::new(handle));
+    let handle = Arc::new(handle.0);
 
     let (mut channel, mut history_capture) = {
         let open_shell = history::open_terminal(&handle, cols, rows);
@@ -465,13 +468,7 @@ async fn run_ssh(
 
     metrics_tasks.abort_all();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.eof()).await;
-    let disconnect = async {
-        handle
-            .lock()
-            .await
-            .disconnect(Disconnect::ByApplication, "bye", "")
-            .await
-    };
+    let disconnect = handle.disconnect(Disconnect::ByApplication, "bye", "");
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), disconnect).await;
     let _ = events.send(BackendEvent::Closed {
         tab_id,
@@ -481,11 +478,10 @@ async fn run_ssh(
 }
 
 async fn connect_and_authenticate(
-    tab_id: &str,
     session: &Session,
-    events: &BackendEventSender,
     proxy_config: &ConfigStore,
-) -> Result<russh::client::Handle<ClientHandler>> {
+    status: impl Fn(String),
+) -> Result<(client::Handle<ClientHandler>, std::net::IpAddr)> {
     const CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
     tokio::time::timeout(CONNECTION_TIMEOUT, async move {
@@ -518,11 +514,9 @@ async fn connect_and_authenticate(
     } else {
         format!("opening tcp connection to {addr}")
     };
-    let _ = events.send(BackendEvent::Status {
-        tab_id: tab_id.to_string(),
-        text: status_text,
-    });
+    status(status_text);
     let stream = crate::session::config::connect_proxy(session, proxy_config).await?;
+    let peer = stream.peer_addr()?.ip().to_canonical();
     let handler = ClientHandler::new(&session.host, session.port)?;
     let mut handle = client::connect_stream(config, stream, handler)
         .await
@@ -537,13 +531,10 @@ async fn connect_and_authenticate(
                 session.user,
                 addr
             );
-            let _ = events.send(BackendEvent::Status {
-                tab_id: tab_id.to_string(),
-                text: format!(
+            status(format!(
                     "connected to {addr}, sending password authentication for {}",
                     session.user
-                ),
-            });
+                ));
             handle
                 .authenticate_password(&session.user, &session.password)
                 .await
@@ -562,17 +553,14 @@ async fn connect_and_authenticate(
                 addr,
                 source
             );
-            let _ = events.send(BackendEvent::Status {
-                tab_id: tab_id.to_string(),
-                text: if has_explicit_key {
+            status(if has_explicit_key {
                     format!("connected to {addr}, loading private key from {source}")
                 } else {
                     format!(
                         "connected to {addr}, trying default keys from ~/.ssh/ for {}",
                         session.user
                     )
-                },
-            });
+                });
 
             let passphrase = session.passphrase.trim();
             let passphrase = (!passphrase.is_empty()).then_some(passphrase);
@@ -580,10 +568,7 @@ async fn connect_and_authenticate(
             if has_explicit_key {
                 let keypair = load_session_private_key(session)?;
                 let algorithm = format!("{:?}", keypair.algorithm());
-                let _ = events.send(BackendEvent::Status {
-                    tab_id: tab_id.to_string(),
-                    text: format!("private key loaded from {source}, algorithm {algorithm}, sending public key authentication for {}", session.user),
-                });
+                status(format!("private key loaded from {source}, algorithm {algorithm}, sending public key authentication for {}", session.user));
                 let keys = private_keys_with_algs(keypair).context("invalid private key")?;
                 let mut success = false;
                 for key in keys {
@@ -641,10 +626,7 @@ async fn connect_and_authenticate(
                 addr,
                 source
             );
-            let _ = events.send(BackendEvent::Status {
-                tab_id: tab_id.to_string(),
-                text: format!("connected to {addr}, loading private key from {source}"),
-            });
+            status(format!("connected to {addr}, loading private key from {source}"));
 
             // If an explicit key path is set from the SSH config IdentityFile, use it;
             // otherwise try default keys from ~/.ssh/
@@ -683,13 +665,10 @@ async fn connect_and_authenticate(
             } else {
                 let passphrase = session.passphrase.trim();
                 let passphrase = (!passphrase.is_empty()).then_some(passphrase);
-                let _ = events.send(BackendEvent::Status {
-                    tab_id: tab_id.to_string(),
-                    text: format!(
+                status(format!(
                         "connected to {addr}, trying default keys from ~/.ssh/ for {}",
                         session.user
-                    ),
-                });
+                    ));
                 let success =
                     authenticate_with_default_keys(&mut handle, &session.user, passphrase).await?;
                 if !success {
@@ -738,15 +717,12 @@ async fn connect_and_authenticate(
         addr
     );
 
-    let _ = events.send(BackendEvent::Status {
-        tab_id: tab_id.to_string(),
-        text: format!(
+    status(format!(
             "authentication accepted, opening shell for {}@{}",
             session.user, session.host
-        ),
-    });
+        ));
 
-        Ok(handle)
+        Ok((handle, peer))
     })
     .await
     .context("connection timed out")?

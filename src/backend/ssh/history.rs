@@ -1,10 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use russh::{Channel, ChannelMsg, client};
-use tokio::{sync::Mutex, time};
+use tokio::time;
 
-use super::ClientHandler;
+use super::Connection;
 use crate::{sftp::shell_quote, terminal::command_history::Capture};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -13,7 +13,6 @@ const CLOSE_TIMEOUT: Duration = Duration::from_millis(200);
 const MAX_PROBE_OUTPUT: usize = 4096;
 const BASH_INIT: &str = include_str!("command_history.bash");
 
-type Connection = Arc<Mutex<client::Handle<ClientHandler>>>;
 type TerminalChannel = Channel<client::Msg>;
 
 pub(super) async fn open_terminal(
@@ -35,8 +34,6 @@ pub(super) async fn open_terminal(
 
 async fn open_pty(handle: &Connection, cols: u16, rows: u16) -> Result<TerminalChannel> {
     let channel = handle
-        .lock()
-        .await
         .channel_open_session()
         .await
         .context("open session")?;
@@ -49,10 +46,7 @@ async fn open_pty(handle: &Connection, cols: u16, rows: u16) -> Result<TerminalC
 
 async fn supports_bash(handle: &Connection, nonce: &str) -> bool {
     let deadline = time::Instant::now() + PROBE_TIMEOUT;
-    let Ok(Ok(mut channel)) = time::timeout_at(deadline, async {
-        handle.lock().await.channel_open_session().await
-    })
-    .await
+    let Ok(Ok(mut channel)) = time::timeout_at(deadline, handle.channel_open_session()).await
     else {
         return false;
     };

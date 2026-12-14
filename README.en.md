@@ -81,6 +81,7 @@ TinyShell is designed for developers, system administrators, and advanced users 
 
 - **Multiple authentication methods**: Passwords, private-key files, and inline private keys, including passphrase-protected keys.
 - **Proxy connections**: SOCKS5 and HTTP proxies can be configured globally or per connection.
+- **SSH proxy** — Open **New tab → SSH proxy**, find a saved SSH connection and test forwarding. Start a loopback HTTP/HTTPS or SOCKS5 proxy for individual apps, use the system proxy, or enable TUN for routed TCP traffic. Search the in-memory request log by domain, IP or port.
 - **Tree-based connection catalog**: Organize large connection sets with groups, search, sorting, expansion controls, and moving.
 - **Independent connection windows**: Quick connect, create/edit, group operations, moving, and archive import/export run in separate system windows without blocking the main workspace.
 - **Isolated editing drafts**: Open multiple SSH create or edit windows at the same time, each with its own draft state.

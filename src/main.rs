@@ -31,6 +31,13 @@ pub(crate) use app::keybinding_recorder::{
 pub(crate) use app::{PaneLayout, SelectorEntry, SftpContextMenuState, TabGroup, TinyShell};
 
 fn main() {
+    let command = std::env::args_os().nth(1);
+    let is_proxy_helper = command.as_deref() == Some(std::ffi::OsStr::new("--ssh-proxy-tun"))
+        || (cfg!(target_os = "macos")
+            && command.as_deref() == Some(std::ffi::OsStr::new("--ssh-proxy-system")));
+    if is_proxy_helper {
+        std::process::exit(backend::proxy_access::helper_main());
+    }
     #[cfg(debug_assertions)]
     if std::env::args().nth(1).as_deref() == Some("--audit-preview") {
         app::audit::preview::run();

@@ -59,6 +59,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "tiny-shell.exe"; Flags: ignoreversion
+Source: "{#WintunDir}\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#WintunDir}\wintun-license.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceHelper}"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef RuntimeDir
 Source: "{#RuntimeDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion

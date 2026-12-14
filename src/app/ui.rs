@@ -250,6 +250,7 @@ impl TinyShell {
                 HomePage::Overview => self.render_home_page(cx).into_any_element(),
                 HomePage::Connections => self.render_connection_manager_page(cx).into_any_element(),
                 HomePage::Commands => self.render_command_manager_page(cx).into_any_element(),
+                HomePage::SshProxy => self.render_ssh_proxy_page(window, cx),
                 HomePage::KeyManager => self.render_key_manager_page(cx).into_any_element(),
                 HomePage::Settings => self.render_settings_page(cx).into_any_element(),
             }
@@ -748,6 +749,8 @@ impl Render for TinyShell {
 mod home;
 mod monitoring;
 mod quick_command_header;
+mod session_proxy;
+pub(crate) use session_proxy::ProxyToolPage;
 mod sftp;
 mod sidebar;
 #[path = "ui/terminal.rs"]

@@ -4,15 +4,6 @@ use anyhow::{Context, Result};
 
 use crate::session::{config::ConfigStore, session_types::Session};
 
-pub trait ProxyStream:
-    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync + 'static
-{
-}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + Sync + 'static> ProxyStream
-    for T
-{
-}
-
 #[derive(Clone)]
 pub struct EnvProxy {
     pub proxy_type: String,
@@ -103,7 +94,7 @@ fn parse_http_connect_status(response: &[u8]) -> Result<()> {
 pub async fn connect_proxy(
     session: &Session,
     config: &ConfigStore,
-) -> Result<Box<dyn ProxyStream>> {
+) -> Result<tokio::net::TcpStream> {
     let target_host = session.host.clone();
     let target_port = session.port;
     let session = session.clone();
@@ -151,7 +142,7 @@ pub async fn connect_proxy(
         if proxy_type != "none" && (proxy_host.is_empty() || proxy_port.is_none()) {
             let addr = format!("{}:{}", target_host, target_port);
             let stream = tokio::net::TcpStream::connect(&addr).await?;
-            return Ok(Box::new(stream) as Box<dyn ProxyStream>);
+            return Ok(stream);
         }
 
         match proxy_type.as_str() {
@@ -168,7 +159,7 @@ pub async fn connect_proxy(
                     )
                     .await
                     .map_err(|e| anyhow::anyhow!("SOCKS5 proxy connection failed: {}", e))?;
-                    Ok(Box::new(stream) as Box<dyn ProxyStream>)
+                    Ok(stream.into_inner())
                 } else {
                     let stream = tokio_socks::tcp::Socks5Stream::connect(
                         proxy_addr.as_str(),
@@ -176,7 +167,7 @@ pub async fn connect_proxy(
                     )
                     .await
                     .map_err(|e| anyhow::anyhow!("SOCKS5 proxy connection failed: {}", e))?;
-                    Ok(Box::new(stream) as Box<dyn ProxyStream>)
+                    Ok(stream.into_inner())
                 }
             }
             "http" => {
@@ -204,12 +195,12 @@ pub async fn connect_proxy(
 
                 read_http_connect_response(&mut stream).await?;
 
-                Ok(Box::new(stream) as Box<dyn ProxyStream>)
+                Ok(stream)
             }
             _ => {
                 let addr = format!("{}:{}", target_host, target_port);
                 let stream = tokio::net::TcpStream::connect(&addr).await?;
-                Ok(Box::new(stream) as Box<dyn ProxyStream>)
+                Ok(stream)
             }
         }
     };

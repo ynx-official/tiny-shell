@@ -1,8 +1,8 @@
 # 构建与打包
 
 > 状态：Review
-> 最后更新：2026-10-16
-> 关联：[项目 README](../../README.md)、[文档索引](../README.md)、[FreeRDP 对接说明](../02-design/remote-desktop-freerdp.md)
+> 最后更新：2026-12-14
+> 关联：[项目 README](../../README.md)、[文档索引](../README.md)、[FreeRDP 对接说明](../02-design/remote-desktop-freerdp.md)、[SSH 代理](../02-design/ssh-session-proxy.md)
 
 本文集中说明 TinyShell 的源码运行、平台依赖、质量检查与打包方式。除获取代码的步骤外，命令均在项目根目录执行。
 
@@ -111,6 +111,10 @@ Windows 安装版与便携版（需要 Inno Setup 6）：
 ```
 
 Windows 安装包不携带 FreeRDP DLL，运行时使用系统 `mstsc.exe`。
+
+Windows x64 打包脚本在编译前用 `scripts/windows/stage-wintun.ps1` 下载官方 Wintun 0.14.1 压缩包并核对固定的 SHA-256。脚本将驱动和许可证所在目录的绝对路径传给 `TINY_SHELL_WINTUN_DIR`。构建会把两份文件嵌入主程序，安装包和便携包也各自随附这两份文件。这样从只替换主程序的旧版更新后，首次启用 TUN 时仍可补齐缺失文件。
+
+分步构建时，请在编译前完成上述准备，并将同一个环境变量保留到运行 `./scripts/package-windows.ps1 -SkipBuild`。未设置变量的普通源码构建不下载或嵌入驱动。要在该构建上测试 TUN，请将已校验的驱动和许可证放在主程序同一目录。
 
 Linux AppImage（需要 FreeRDP 3 开发包、`curl`、`desktop-file-utils`、`file` 和 `patchelf`）：
 

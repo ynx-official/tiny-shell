@@ -79,7 +79,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             name: linux-x86_64
             bin: tiny-shell
-          - os: macos-14 # Apple Silicon; keep the Sonoma deployment baseline.
+          - os: macos-15 # Apple Silicon; keep the Sonoma deployment baseline.
             target: aarch64-apple-darwin
             name: macos-aarch64
             bin: tiny-shell
@@ -144,6 +144,14 @@ jobs:
         with:
           # Matches CI so a recent release build can warm the tag build.
           shared-key: ${{ matrix.name }}
+
+      - name: Stage pinned Windows TUN files for single-executable upgrades
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "tinyshell-wintun"
+          ./scripts/windows/stage-wintun.ps1 -Destination $dir
+          "TINY_SHELL_WINTUN_DIR=$dir" >> $env:GITHUB_ENV
 
       - name: Build (release, Windows native RDP)
         if: runner.os == 'Windows'

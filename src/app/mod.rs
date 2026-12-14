@@ -211,6 +211,7 @@ pub(crate) enum HomePage {
     Connections,
     Commands,
     KeyManager,
+    SshProxy,
     Settings,
 }
 
@@ -551,6 +552,7 @@ pub(crate) struct TinyShell {
     pub(crate) keybind_error: Option<(String, String)>, // (action_id, error_message)
     pub(crate) monitoring: MonitoringState,
     pub(crate) tool_panel: tool_panel::ToolPanelState,
+    pub(crate) proxy_tool: ui::ProxyToolPage,
     pub(crate) docker_search_input: Entity<InputState>,
     pub(crate) connection_manager_state: Entity<ConnectionManagerState>,
     pub(crate) connection_manager_actions: ConnectionManagerActions,
@@ -1162,6 +1164,7 @@ impl TinyShell {
                 prev_monitoring_size: None,
             },
             tool_panel: tool_panel::ToolPanelState::default(),
+            proxy_tool: ui::ProxyToolPage::new(window, cx),
             docker_search_input,
             recording_action: None,
             auxiliary_windows: AuxiliaryWindowsState::default(),
@@ -1415,8 +1418,10 @@ impl TinyShell {
                 }
                 let active = match this.update(cx, |this, cx| {
                     this.drive_config_preferences_save(cx);
-                    let changed =
-                        this.drain_backend_events(cx) | this.poll_mcp(cx) | this.poll_ai(cx);
+                    let changed = this.drain_backend_events(cx)
+                        | this.poll_mcp(cx)
+                        | this.poll_ai(cx)
+                        | this.poll_proxy_tool(cx);
                     let system_sampled = this.sample_system_if_due();
                     this.sample_sftp_latency_if_due();
                     let metrics_animated = this.animate_resource_metrics();

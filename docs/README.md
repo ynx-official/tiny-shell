@@ -1,9 +1,11 @@
 # TinyShell 文档索引
 
 > 状态：Approved
-> 最后更新：2026-11-03
+> 最后更新：2026-12-14
 
 ## 设计
+
+- [SSH 代理](02-design/ssh-session-proxy.md) 介绍出口选择、协议与接入方式、请求日志搜索与保留规则、平台限制及手动验收。
 
 - [SSH 历史命令](02-design/ssh-command-history.md)：Review。右上角浮层、Bash 自动采集、按连接加密留存和重连验收步骤。
 
