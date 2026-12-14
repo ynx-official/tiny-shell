@@ -877,10 +877,10 @@ impl TinyShell {
         let Some(state) = self.terminal_completions.get_mut(tab_id) else {
             return false;
         };
-        if !state
+        if state
             .candidates()
             .get(index)
-            .is_some_and(|candidate| candidate.command == command)
+            .is_none_or(|candidate| candidate.command != command)
         {
             return false;
         }
