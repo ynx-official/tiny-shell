@@ -187,6 +187,7 @@ fi
 
 # A compatible main binary alone cannot make newer linked libraries load.
 if [[ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]]; then
+  incompatible=0
   for binary in "$MACOS_DIR/$APP_NAME" "$MACOS_DIR/tiny-shell-mcp" "$FRAMEWORKS_DIR"/*.dylib; do
     [[ -f "$binary" ]] || continue
     if ! otool -l "$binary" | awk -v target="$MACOSX_DEPLOYMENT_TARGET" '
@@ -198,9 +199,10 @@ if [[ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]]; then
       END { exit (!seen || newer) }
     '; then
       echo "error: cannot verify $binary for macOS $MACOSX_DEPLOYMENT_TARGET" >&2
-      exit 1
+      incompatible=1
     fi
   done
+  [[ "$incompatible" == 0 ]] || exit 1
 fi
 
 if command -v codesign >/dev/null 2>&1; then

@@ -145,12 +145,12 @@ jobs:
           reinstall=()
           for dep in ffmpeg lame libvmaf dav1d mpg123 x264 x265 opus svt-av1 libvpx \
                      jansson libcbor libfido2 libusb libx11 libxext libxcb libxau \
-                     libxdmcp openssl@3 uriparser xz jpeg-turbo; do
+                     libxdmcp uriparser xz jpeg-turbo; do
             # Homebrew groups lib* separately under Formula/lib.
             recipes=("$core"/Formula/*/"$dep.rb")
             [[ ${#recipes[@]} -eq 1 && -f "${recipes[0]}" ]] || { echo "Missing or ambiguous formula: $dep" >&2; exit 1; }
             recipe="${recipes[0]}"
-            sed -E '/^[[:space:]]*sha256 .*arm64_(sequoia|tahoe):/d' "$recipe" > "$RUNNER_TEMP/$dep.rb"
+            sed -E '/^[[:space:]]*sha256 .*(sequoia|tahoe):/d' "$recipe" > "$RUNNER_TEMP/$dep.rb"
             cp "$RUNNER_TEMP/$dep.rb" "$recipe"
             if grep -Fxq "$dep" "$RUNNER_TEMP/installed.txt"; then
               reinstall+=("$dep")
@@ -159,6 +159,20 @@ jobs:
           if (( ${#reinstall[@]} )); then
             brew reinstall --force-bottle "${reinstall[@]}"
           fi
+
+          # The older tap's OpenSSL 3.6 release has reached end of life.
+          # The 3.5 LTS formula pins the source archive hash.
+          ssl_ref=6a9d8017425c08c32e43db26dbd7a8e65e8fbe1c
+          git -C "$core" fetch --quiet --depth=1 origin "$ssl_ref"
+          git -C "$core" show "$ssl_ref:Formula/o/openssl@3.rb" |
+            sed 's/enable-ec_nistp_64_gcc_128/enable-ec_nistp_64_gcc_128 -mmacosx-version-min=14.0/' \
+            > "$core/Formula/o/openssl@3.rb"
+          if grep -Fxq openssl@3 "$RUNNER_TEMP/installed.txt"; then
+            brew reinstall --build-from-source openssl@3
+          else
+            brew install --build-from-source openssl@3
+          fi
+          "$(brew --prefix openssl@3)/bin/openssl" version | grep -F 'OpenSSL 3.5.10'
 
           # FreeRDP source and SHA-256 from Homebrew/homebrew-core@671eda711340.
           recipe="$core/Formula/f/freerdp.rb"
