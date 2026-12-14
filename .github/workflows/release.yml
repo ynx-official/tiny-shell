@@ -128,6 +128,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            # Intel bottles stopped in 2026. Use the matching dependency set
+            # from v2.4.0, but build FreeRDP itself from the 3.34.2 sources.
+            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
+            core="$(brew --repository homebrew/core)"
+            git init --quiet "$core"
+            git -C "$core" config remote.origin.url https://github.com/Homebrew/homebrew-core.git
+            git -C "$core" fetch --quiet --depth=1 origin 2e7cac672483b1b411b14b72cd3b360a8e533933
+            git -C "$core" checkout --quiet --detach FETCH_HEAD
+
+            # Source and SHA-256 from Homebrew/homebrew-core@671eda711340.
+            # Remove the old binary metadata only in this throwaway runner.
+            recipe="$core/Formula/f/freerdp.rb"
+            sed -e 's/3\.30\.0\.tar\.gz/3.34.2.tar.gz/' \
+                -e 's/^  sha256 .*/  sha256 "257b0a89562166adc3e752a2425a4e26dead741f2eaed8afefb741c8f631d187"/' \
+                -e '/^  revision /d' -e '/^  bottle do$/,/^  end$/d' \
+                "$recipe" > "$RUNNER_TEMP/freerdp.rb"
+            cp "$RUNNER_TEMP/freerdp.rb" "$recipe"
+          fi
           brew install freerdp dylibbundler
           FREERDP_PREFIX="$(brew --prefix freerdp)"
           echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"

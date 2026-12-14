@@ -71,6 +71,8 @@ macOS/Linux 的嵌入式 RDP 支持 Cmd/Ctrl、数字键和文本剪贴板；Mac
 cargo build --workspace --locked --release
 ```
 
+请保留 `--locked`。GPUI 的 `http_client` 通过 `async-tar 0.5.1` 引入 `xattr 0.2.3`，其 Linux 实现依赖 `libc::ENOATTR`。本版锁定 `tun 0.8.14` 和 `libc 0.2.188`。直接更新至 `tun 0.8.15` 会要求 `libc 0.2.191`，后者已移除这个 Linux 常量。升级这组依赖时，先检查 `cargo tree --locked --target x86_64-unknown-linux-gnu -i xattr@0.2.3` 的来源，并复跑 Linux 发行构建。
+
 ## 质量检查
 
 项目 CI 会在 Windows、macOS 和 Linux 上执行格式检查、Clippy、测试和 release 构建；Ubuntu 24.04 门禁还会生成、解包并通过 Xvfb 冒烟启动 AppImage。提交修改前至少运行：
@@ -103,6 +105,8 @@ macOS App Bundle：
 ```
 
 RDP 版脚本会使用 `dylibbundler` 将 FreeRDP 动态库收入 App Bundle；请先运行 `brew install freerdp dylibbundler`。发布流程会分别生成基础版和 RDP 版的 `.pkg` 与 `.zip`。
+
+两种 macOS 架构的发布任务均保留 14.0 部署目标。Intel 运行器缺少新版本依赖的预编译包。发布工作流仅在临时 Intel 环境中固定 Homebrew Core 的依赖快照，移除旧 FreeRDP 安装包的元数据，按上游公布的 SHA-256 校验并编译 FreeRDP 3.34.2 源码。升级时同时核对源码、摘要、构建选项和依赖版本。Apple Silicon 继续从 Homebrew 安装。
 
 Windows 安装版与便携版（需要 Inno Setup 6）：
 
