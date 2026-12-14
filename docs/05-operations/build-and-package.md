@@ -106,7 +106,9 @@ macOS App Bundle：
 
 RDP 版脚本会使用 `dylibbundler` 将 FreeRDP 动态库收入 App Bundle；请先运行 `brew install freerdp dylibbundler`。发布流程会分别生成基础版和 RDP 版的 `.pkg` 与 `.zip`。
 
-两种 macOS 架构的发布任务均保留 14.0 部署目标。Intel 运行器缺少新版本依赖的预编译包。发布工作流仅在临时 Intel 环境中固定 Homebrew Core 的依赖快照，移除旧 FreeRDP 安装包的元数据，按上游公布的 SHA-256 校验并编译 FreeRDP 3.34.2 源码。升级时同时核对源码、摘要、构建选项和依赖版本。Apple Silicon 继续从 Homebrew 安装。
+两种 macOS 架构的发布任务均保留 14.0 部署目标。较新的运行器可能带入仅适用于 macOS 15 的动态库，Intel 运行器还缺少新版本依赖的预编译包。发布流程仅在临时构建环境中使用固定的 Homebrew Core 快照，为两种架构选择 Sonoma 运行库，按上游 SHA-256 校验并编译 FreeRDP 3.34.2。升级时请同时核对源码、摘要、构建选项和依赖版本。
+
+设置 `MACOSX_DEPLOYMENT_TARGET` 后，打包脚本会把目标写入应用的 `LSMinimumSystemVersion`，并在签名前通过 `otool` 核对主程序、MCP 助手和随包动态库。任一文件要求更高系统版本或缺少可识别的最低版本信息，打包都会失败。此时请使用目标系统兼容的构建，单独更改应用声明无法解决库的兼容性问题。
 
 Windows 安装版与便携版（需要 Inno Setup 6）：
 

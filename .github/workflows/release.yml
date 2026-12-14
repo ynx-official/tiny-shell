@@ -128,28 +128,46 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$RUNNER_ARCH" == X64 ]]; then
-            # Intel bottles stopped in 2026. Use the matching dependency set
-            # from v2.4.0, but build FreeRDP itself from the 3.34.2 sources.
-            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
-            core="$(brew --repository homebrew/core)"
-            git init --quiet "$core"
-            git -C "$core" config remote.origin.url https://github.com/Homebrew/homebrew-core.git
-            git -C "$core" fetch --quiet --depth=1 origin 2e7cac672483b1b411b14b72cd3b360a8e533933
-            git -C "$core" checkout --quiet --detach FETCH_HEAD
+          export MACOSX_DEPLOYMENT_TARGET=14.0
+          # This snapshot still publishes Sonoma bottles for both CPUs.
+          # Keep all changes to Homebrew on the disposable job runner.
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
+          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          core="$(brew --repository homebrew/core)"
+          git init --quiet "$core"
+          git -C "$core" config remote.origin.url https://github.com/Homebrew/homebrew-core.git
+          git -C "$core" fetch --quiet --depth=1 origin 2e7cac672483b1b411b14b72cd3b360a8e533933
+          git -C "$core" checkout --quiet --detach FETCH_HEAD
 
-            # Source and SHA-256 from Homebrew/homebrew-core@671eda711340.
-            # Remove the old binary metadata only in this throwaway runner.
-            recipe="$core/Formula/f/freerdp.rb"
-            sed -e 's/3\.30\.0\.tar\.gz/3.34.2.tar.gz/' \
-                -e 's/^  sha256 .*/  sha256 "257b0a89562166adc3e752a2425a4e26dead741f2eaed8afefb741c8f631d187"/' \
-                -e '/^  revision /d' -e '/^  bottle do$/,/^  end$/d' \
-                "$recipe" > "$RUNNER_TEMP/freerdp.rb"
-            cp "$RUNNER_TEMP/freerdp.rb" "$recipe"
+          # The runner may already have newer runtime libraries. Restrict
+          # these formulae to the Sonoma bottles before installing FreeRDP.
+          brew list --formula -1 > "$RUNNER_TEMP/installed.txt"
+          reinstall=()
+          for dep in ffmpeg lame libvmaf dav1d mpg123 x264 x265 opus svt-av1 libvpx \
+                     jansson libcbor libfido2 libusb libx11 libxext libxcb libxau \
+                     libxdmcp openssl@3 uriparser xz jpeg-turbo; do
+            recipe="$core/Formula/${dep:0:1}/$dep.rb"
+            sed -E '/^[[:space:]]*sha256 .*arm64_(sequoia|tahoe):/d' "$recipe" > "$RUNNER_TEMP/$dep.rb"
+            cp "$RUNNER_TEMP/$dep.rb" "$recipe"
+            if grep -Fxq "$dep" "$RUNNER_TEMP/installed.txt"; then
+              reinstall+=("$dep")
+            fi
+          done
+          if (( ${#reinstall[@]} )); then
+            brew reinstall --force-bottle "${reinstall[@]}"
           fi
+
+          # FreeRDP source and SHA-256 from Homebrew/homebrew-core@671eda711340.
+          recipe="$core/Formula/f/freerdp.rb"
+          sed -e 's/3\.30\.0\.tar\.gz/3.34.2.tar.gz/' \
+              -e 's/^  sha256 .*/  sha256 "257b0a89562166adc3e752a2425a4e26dead741f2eaed8afefb741c8f631d187"/' \
+              -e '/^  revision /d' -e '/^  bottle do$/,/^  end$/d' \
+              -e 's/\*std_cmake_args$/&, "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0"/' \
+              "$recipe" > "$RUNNER_TEMP/freerdp.rb"
+          cp "$RUNNER_TEMP/freerdp.rb" "$recipe"
           brew install freerdp dylibbundler
           FREERDP_PREFIX="$(brew --prefix freerdp)"
-          echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+          echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_ENV"
           echo "TINY_SHELL_FREERDP_INCLUDE_DIRS=${FREERDP_PREFIX}/include/freerdp3:${FREERDP_PREFIX}/include/winpr3" >> "$GITHUB_ENV"
           echo "TINY_SHELL_FREERDP_LIB_DIR=${FREERDP_PREFIX}/lib" >> "$GITHUB_ENV"
 

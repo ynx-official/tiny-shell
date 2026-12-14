@@ -146,6 +146,7 @@ chmod 0755 "$MACOS_DIR/tiny-shell-mcp"
 cp "$ROOT_DIR/assets/icons/tiny-shell.icns" "$RESOURCES_DIR/tiny-shell.icns"
 
 sed -e "s/{{VERSION}}/${VERSION_NUM}/g" \
+  -e "s/{{MINIMUM_SYSTEM_VERSION}}/${MACOSX_DEPLOYMENT_TARGET:-12.0}/g" \
   -e "s/{{BUNDLE_ID}}/${BUNDLE_ID}/g" \
   -e "s/{{DISPLAY_NAME}}/${DISPLAY_NAME}/g" \
   "$ROOT_DIR/assets/macos/Info.plist" > "$CONTENTS_DIR/Info.plist"
@@ -182,6 +183,24 @@ if [[ "$LINKED_FREERDP" == true ]]; then
     -d "$FRAMEWORKS_DIR" \
     -p @executable_path/../Frameworks/ \
     >&2
+fi
+
+# A compatible main binary alone cannot make newer linked libraries load.
+if [[ -n "${MACOSX_DEPLOYMENT_TARGET:-}" ]]; then
+  for binary in "$MACOS_DIR/$APP_NAME" "$MACOS_DIR/tiny-shell-mcp" "$FRAMEWORKS_DIR"/*.dylib; do
+    [[ -f "$binary" ]] || continue
+    if ! otool -l "$binary" | awk -v target="$MACOSX_DEPLOYMENT_TARGET" '
+      $1 == "cmd" { legacy = ($2 == "LC_VERSION_MIN_MACOSX") }
+      $1 == "minos" || (legacy && $1 == "version") {
+        seen = 1
+        if ($2 + 0 > target + 0) { print "requires macOS " $2 > "/dev/stderr"; newer = 1 }
+      }
+      END { exit (!seen || newer) }
+    '; then
+      echo "error: cannot verify $binary for macOS $MACOSX_DEPLOYMENT_TARGET" >&2
+      exit 1
+    fi
+  done
 fi
 
 if command -v codesign >/dev/null 2>&1; then
