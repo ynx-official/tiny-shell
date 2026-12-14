@@ -188,7 +188,8 @@ jobs:
               -e 's/\*std_cmake_args$/&, "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0"/' \
               "$recipe" > "$RUNNER_TEMP/freerdp.rb"
           cp "$RUNNER_TEMP/freerdp.rb" "$recipe"
-          brew install freerdp dylibbundler
+          brew install --build-from-source freerdp
+          brew install dylibbundler
           FREERDP_PREFIX="$(brew --prefix freerdp)"
           echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_ENV"
           echo "TINY_SHELL_FREERDP_INCLUDE_DIRS=${FREERDP_PREFIX}/include/freerdp3:${FREERDP_PREFIX}/include/winpr3" >> "$GITHUB_ENV"
