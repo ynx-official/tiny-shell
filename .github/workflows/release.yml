@@ -167,6 +167,12 @@ jobs:
           git -C "$core" show "$ssl_ref:Formula/o/openssl@3.rb" |
             sed 's/enable-ec_nistp_64_gcc_128/enable-ec_nistp_64_gcc_128 -mmacosx-version-min=14.0/' \
             > "$core/Formula/o/openssl@3.rb"
+          # Some hosted images leave a legacy openssl@1.1 command symlink.
+          # Preserve that single link in the temporary runner directory.
+          shim="$(brew --prefix)/bin/openssl"
+          if dest="$(readlink "$shim" 2>/dev/null)" && [[ "$dest" == */openssl@1.1/bin/openssl ]]; then
+            mv "$shim" "$RUNNER_TEMP/openssl-1.1-link"
+          fi
           if grep -Fxq openssl@3 "$RUNNER_TEMP/installed.txt"; then
             brew reinstall --build-from-source openssl@3
           else
