@@ -1,7 +1,7 @@
 # TinyShell v2.5.0
 
 > 发布日期：2026-12-14
-> 状态：Approved（已获发版授权，日期为计划日期，待多平台构建和签名发布）
+> 状态：Approved（已正式发布，北京时间 2026-12-14 21:00:55）
 > 最后更新：2026-12-14
 > 关联：[SSH 代理](../../02-design/ssh-session-proxy.md)、[构建与打包](../../05-operations/build-and-package.md)
 
@@ -33,7 +33,9 @@
 
 ## 升级说明
 
-退出旧版后覆盖安装对应平台和架构的发行包，或在应用内检查更新。Windows 便携版请使用可写目录，遇到驱动文件不匹配可将完整便携包解压至新目录。macOS 仍可选择基础版或 RDP 版。需要回退时先停止代理，退出后重新安装 v2.4.0，原有连接配置可继续使用。
+可在应用内检查更新，或退出旧版后覆盖安装对应平台和架构的[发行包](https://github.com/ynx-official/tiny-shell/releases/tag/v2.5.0)。Windows 便携版请使用可写目录，遇到驱动文件不匹配可将完整便携包解压至新目录。macOS 14.0 及以上可选择基础版或 RDP 版。需要回退时先停止代理，退出后重新安装 v2.4.0，原有连接配置可继续使用。
+
+更新清单使用 Ed25519 签名。Windows 安装程序和主程序未使用 Authenticode 发布者证书签名，随附的 Wintun 驱动带有有效的厂商签名。macOS 应用采用临时签名，安装包未使用 Developer ID 签名，也未经过 Apple 公证。安装或首次启动时系统可能显示安全提示。
 
 ## 破坏性变更与已知限制
 
@@ -47,7 +49,11 @@
 
 - Windows x64 已通过格式检查、严格 Clippy 和工作区测试。测试通过 892 项，失败 0 项，按原有设置忽略 2 项系统凭据库测试和 1 项手动性能基准。
 - 发布工具单元测试通过 20 项。Windows 驱动归档摘要、驱动数字签名、驱动与许可证打包复制、缺失文件补齐和异常文件拒绝加载已检查。PowerShell 与 Bash 脚本语法检查通过。
-- 多平台发行构建、签名和线上附件校验待发布工作流完成。本机为 Windows，未在 macOS 和 Linux 桌面实测系统网络切换。本轮自动测试不修改真实系统代理或路由。
+- Windows 更新脚本的 PowerShell 语法检查在一次工作区测试中失败。未修改相关代码，随后连续 5 次单项测试和 3 轮工作区测试均通过。
+- Windows、macOS 和 Linux 的系统代理脚本各通过 8 项隔离测试，共 24 项。本轮测试使用模拟的系统设置，未接管真实网络流量，未在 macOS 和 Linux 桌面实测系统代理或 TUN。
+- [试构建](https://github.com/ynx-official/tiny-shell/actions/runs/49273006464)与[正式发布](https://github.com/ynx-official/tiny-shell/actions/runs/49278040363)使用同一提交。正式发布时，云端 13 项发布工具测试通过。Windows x86_64、Linux x86_64、macOS Intel 和 Apple Silicon 均完成构建和打包。Apple Silicon 首次因运行器不足而超时，单独重试成功。
+- 已从公开链接下载全部 12 个平台文件和 3 个元数据附件，核对大小及 SHA-256。用下载的文件重建更新清单，结果与线上一致。原始清单通过 Ed25519 验签，在清单副本末尾增加一个空格后验签失败。最新版本清单、GitHub API 和网页备用入口均指向 v2.5.0，清单内的更新说明、独立说明和发布正文一致。
+- Windows 安装版与便携版的主程序、MCP 助手、Wintun 驱动及其许可证一致。Linux AppImage 和压缩包均包含主程序、MCP 助手与 FreeRDP。四个 macOS 安装包的应用文件与对应便携版一致，主程序、助手和随包动态库均兼容 macOS 14.0 部署目标。
 
 ## 重点手动验收
 
@@ -67,9 +73,10 @@ TinyShell v2.5.0
 
 ## 变更依据
 
-- 目标标签为 v2.5.0，等待发布流程。
+- 发布标签为 [v2.5.0](https://github.com/ynx-official/tiny-shell/releases/tag/v2.5.0)，提交 `b55b7c9bd0a77578a340b672d9aa677b7990f3ba`。
 - 最近祖先发布标签为 [v2.4.0](https://github.com/ynx-official/tiny-shell/releases/tag/v2.4.0)，提交 `cc62b748f15252d9bc12b528348d749ee13c2459`。
 - [v2.4.0 与 v2.5.0 比较](https://github.com/ynx-official/tiny-shell/compare/v2.4.0...v2.5.0)
 - 功能提交为 `03cbeef`，包含 SSH 代理、请求日志、主机密钥校验与多平台打包调整。
+- `3b7bb72` 修复 Linux 依赖兼容问题。`1740a03` 至 `b55b7c9` 调整 macOS 构建与最低系统版本校验，发布环境固定使用 OpenSSL 3.5.10 和 FreeRDP 3.34.2。
 
 [返回版本总览](../README.md)
