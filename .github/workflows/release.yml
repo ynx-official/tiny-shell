@@ -146,7 +146,10 @@ jobs:
           for dep in ffmpeg lame libvmaf dav1d mpg123 x264 x265 opus svt-av1 libvpx \
                      jansson libcbor libfido2 libusb libx11 libxext libxcb libxau \
                      libxdmcp openssl@3 uriparser xz jpeg-turbo; do
-            recipe="$core/Formula/${dep:0:1}/$dep.rb"
+            # Homebrew groups lib* separately under Formula/lib.
+            recipes=("$core"/Formula/*/"$dep.rb")
+            [[ ${#recipes[@]} -eq 1 && -f "${recipes[0]}" ]] || { echo "Missing or ambiguous formula: $dep" >&2; exit 1; }
+            recipe="${recipes[0]}"
             sed -E '/^[[:space:]]*sha256 .*arm64_(sequoia|tahoe):/d' "$recipe" > "$RUNNER_TEMP/$dep.rb"
             cp "$RUNNER_TEMP/$dep.rb" "$recipe"
             if grep -Fxq "$dep" "$RUNNER_TEMP/installed.txt"; then
