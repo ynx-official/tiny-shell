@@ -1,13 +1,13 @@
 # Agent 与 MCP 文件操作需求
 
-> 状态：Review · 最后更新：2026-12-18
+> 状态：Review · 最后更新：2026-12-21
 > 关联：[架构与工具契约](../03-architecture/agent-remote-files.md) · [验收场景](../04-quality/agent-remote-files.md) · [实施计划](../06-delivery/agent-remote-files.md)
 
 ## 目标和范围变更
 
 维护 SSH 主机的用户希望在 TinyShell 对话或外部 MCP 客户端中查找、阅读、生成、修改和删除文件，能在执行前看清影响，在执行后核对结果，并在误操作后恢复。
 
-现有[内置 AI 需求](ai-conversations.md)和 [MCP 设计](../02-design/mcp-integration.md)以目录列表、文本读写和命令为基础。2026-12-18 用户将文件管理范围扩展到目录递归操作，并要求两个入口能力一致。以下是增量需求，原有连接授权、会话隔离、审计与聊天加密约定继续适用。实现已进入工作区，验证进度见[验收记录](../04-quality/agent-remote-files.md)。尚未发布。
+现有[内置 AI 需求](ai-conversations.md)和 [MCP 设计](../02-design/mcp-integration.md)以目录列表、文本读写和命令为基础。2026-12-18 用户将文件管理范围扩展到目录递归操作，并要求两个入口能力一致。以下是增量需求，原有连接授权、会话隔离、审计与聊天加密约定继续适用。实现随 [v2.6.0](../upgrade/v2.6.0/README.md) 正式发布，验证范围见[验收记录](../04-quality/agent-remote-files.md)。
 
 同日追加的部署场景需要先在本地生成文件，再把多项更改一起交给 SSH 执行。用户据此将原 RF-01 的“仅远程”范围扩大到专用目录和手动选定的目录，确认采用两个入口共用目录、各自沿用权限模式的方案 B。新增 RF-07 至 RF-10，不改变原有备份策略。
 

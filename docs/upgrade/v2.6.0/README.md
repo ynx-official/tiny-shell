@@ -1,7 +1,7 @@
 # TinyShell v2.6.0
 
 > 发布日期：2026-12-21
-> 状态：Review（计划于上述日期正式发布，待四平台试构建和标签发布）
+> 状态：Approved（已正式发布，北京时间 2026-12-21 11:14:18）
 > 最后更新：2026-12-21
 > 关联：[文件操作与权限](../../01-requirements/agent-remote-files.md)、[工具契约](../../03-architecture/agent-remote-files.md)、[验收场景](../../04-quality/agent-remote-files.md)、[更新签名](../../05-operations/update-signing.md)
 
@@ -40,6 +40,10 @@
 
 如需回退，先在本版核对变更并完成必要的恢复，再退出并安装旧版。旧版不能管理新增的备份与变更计划，回退应用不会自动还原已经写入的文件。
 
+[发行页](https://github.com/ynx-official/tiny-shell/releases/tag/v2.6.0)提供 Windows x64 安装版和便携版、Linux x64 AppImage 和压缩包，以及 macOS 14.0 及以上系统的 Intel 和 Apple Silicon 版本。Mac 用户需要远程桌面支持时请选择名称带 `rdp` 的安装包或便携版。
+
+更新清单使用 Ed25519 签名。Windows 主程序和安装器未使用 Authenticode 发布者签名，随附的 Wintun 驱动有有效的厂商签名。macOS 应用使用临时签名，安装包未使用 Developer ID 签名，未经过 Apple 公证。安装或首次启动时系统可能显示安全提示。
+
 ## 破坏性变更与已知问题
 
 没有已知的破坏性配置变更。下列行为会影响已有工作流。
@@ -50,8 +54,11 @@
 
 ## 验证结果
 
-- Windows 工作区已通过格式检查与变更差异检查，发布说明、清单和签名脚本的 13 项测试通过。仓库公钥指纹与此前记录一致。
-- 当前尚未执行本地 Rust 测试、Clippy 或本地 release 构建。项目要求单独授权编译类验证。四个平台的云端试构建、正式发布、附件和更新清单验签结果待回填。
+- Windows 工作区通过 Rust 格式、Git 差异、版本、锁文件、更新索引及线上说明校验。发布工具测试通过 20 项，其中 7 项为隔离的 Windows 更新脚本测试。中英文各 110 条新增或修改文案的键名与占位符一致。
+- [试构建](https://github.com/ynx-official/tiny-shell/actions/runs/50711489730)和[正式发布](https://github.com/ynx-official/tiny-shell/actions/runs/50714173643)均使用提交 `75b69f1`，两次各通过 13 项云端发布工具测试。Windows x86_64、Linux x86_64、macOS Intel 和 Apple Silicon 的构建与打包均一次通过。macOS 日志中仍有上版已有的 `objc` 宏条件警告，Linux 日志有 FreeRDP 头文件的弃用警告。
+- 从 GitHub 公开地址下载了 12 个发行文件、线上说明、更新清单及签名。15 个附件的大小与 SHA-256 均匹配，发行文件与标签工作流产物一致。重新生成的清单与线上逐字节相同，原件通过 Ed25519 验签，追加一个空格的副本验签失败。最新清单、GitHub API 和网页入口均指向本版，标签文档中的线上说明、独立说明、清单和发布正文一致。
+- Windows 安装版和便携版的主程序、MCP 助手、Wintun 驱动与许可证一致，主程序产品版本为 `2.6.0`。Linux 两个包均包含主程序、MCP 助手与 FreeRDP。四个 macOS 安装包的应用文件与对应便携版逐一匹配，主程序、助手和随包动态库均符合 macOS 14.0 部署目标。
+- 本地未运行 Rust 工作区测试、Clippy、release 构建或静态 MCP Schema 导出。按项目约定，这些编译类命令需单独明确要求。运行时由 Rust 类型生成工具定义，仓库中的静态 Schema 尚未同步本版新增工具。
 - 原生窗口、真实 SSH 服务器、安装升级及故障恢复仍待独立手动验收。建议优先验证受控拒绝与批准、工作目录切换、版本冲突、备份撤销、日志续读和部分执行。
 
 ## 线上更新说明
@@ -66,8 +73,8 @@
 
 ## 变更依据
 
-- 计划发布标签为 `v2.6.0`。功能提交 [daf5605](https://github.com/ynx-official/tiny-shell/commit/daf560529de3f7599588f8bb3bc9b940c473014b) 涵盖文件工具、统一审阅、备份、权限、文案和回归用例。
+- 发布标签 [v2.6.0](https://github.com/ynx-official/tiny-shell/releases/tag/v2.6.0) 指向 [75b69f1](https://github.com/ynx-official/tiny-shell/commit/75b69f11a345151ed89dcb74b8a8ff8222f237d5)。功能提交 [daf5605](https://github.com/ynx-official/tiny-shell/commit/daf560529de3f7599588f8bb3bc9b940c473014b) 涵盖文件工具、统一审阅、备份、权限、文案和回归用例。
 - 最近祖先发布标签为 [v2.5.0](https://github.com/ynx-official/tiny-shell/releases/tag/v2.5.0)，提交 `b55b7c9bd0a77578a340b672d9aa677b7990f3ba`。其后的 `025bbbb` 仅回填上版发布证据。
-- [v2.5.0 与 v2.6.0 比较](https://github.com/ynx-official/tiny-shell/compare/v2.5.0...v2.6.0)（标签发布后可用）
+- [v2.5.0 与 v2.6.0 比较](https://github.com/ynx-official/tiny-shell/compare/v2.5.0...v2.6.0)
 
 [返回版本总览](../README.md)

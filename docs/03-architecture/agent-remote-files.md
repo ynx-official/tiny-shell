@@ -1,11 +1,11 @@
 # Agent 与 MCP 文件架构及工具契约
 
-> 状态：Review · 最后更新：2026-12-18
+> 状态：Review · 最后更新：2026-12-21
 > 关联：[需求与业务规则](../01-requirements/agent-remote-files.md) · [验收场景](../04-quality/agent-remote-files.md) · [实施计划](../06-delivery/agent-remote-files.md)
 
 ## 现有边界与方案选择
 
-首版在原有 Engine 与 SFTP 之间增加查询、计划、原件备份和恢复。原有 [MCP 契约](mcp-contracts.md)、[内置 AI 契约](ai-conversations.md)和[审计契约](ai-usage-and-audit.md)继续约束身份和会话。2026-12-18 用户先扩展了远程文件范围，随后为部署流程确认专用本机目录、双向传输及统一审阅，原先的 10 个 MCP 工具和 4 个内置工具以本文的增量契约为准。实现状态为工作区代码，运行时待验证。
+首版在原有 Engine 与 SFTP 之间增加查询、计划、原件备份和恢复。原有 [MCP 契约](mcp-contracts.md)、[内置 AI 契约](ai-conversations.md)和[审计契约](ai-usage-and-audit.md)继续约束身份和会话。2026-12-18 用户先扩展了远程文件范围，随后为部署流程确认专用本机目录、双向传输及统一审阅，原先的 10 个 MCP 工具和 4 个内置工具以本文的增量契约为准。实现已随 [v2.6.0](../upgrade/v2.6.0/README.md) 发布，静态 Schema 仍待导出，实际会话行为待验收。
 
 | 位置 | 职责 |
 | --- | --- |
