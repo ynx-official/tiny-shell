@@ -1,7 +1,16 @@
 # TinyShell 文档索引
 
 > 状态：Approved
-> 最后更新：2026-12-14
+> 最后更新：2026-12-18
+
+## Agent 与 MCP 文件操作
+
+2026-12-18 已在工作区接入多文件统一审阅、日志分块、专用本地工作目录、跨端传输和本机备份，状态为 Review。编译、运行和原生交互待验证。
+
+1. [需求与业务规则](01-requirements/agent-remote-files.md) — 授权 SSH 与 aiData 范围、两入口权限、明文备份、清理与撤销。
+2. [架构与工具契约](03-architecture/agent-remote-files.md) — 22 个操作工具、计划示例、执行顺序、数据隔离、失败恢复和安全边界。
+3. [验收场景](04-quality/agent-remote-files.md) — 逐项验证权限、变更、配额、冲突和断线行为。
+4. [分阶段实施计划](06-delivery/agent-remote-files.md) — 实施进度、设计选择、验证范围及交付条件。
 
 ## 设计
 

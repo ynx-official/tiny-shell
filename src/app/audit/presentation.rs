@@ -144,6 +144,9 @@ pub(super) fn record_text(event: &Event) -> RecordText {
         "close_session" => "audit_tool_close",
         "model" => "audit_tool_model",
         "budget" => "audit_tool_budget",
+        name if tiny_shell_mcp::contracts::is_file_query(name)
+            || tiny_shell_mcp::contracts::is_file_mutation(name) =>
+            crate::app::mcp::files::label(name),
         _ => "audit_tool_other",
     });
     // Only a recorded purpose can replace the tool label; never infer intent from a shell command.
@@ -168,6 +171,14 @@ pub(super) fn record_text(event: &Event) -> RecordText {
         .and_then(|v| v["command"].as_str().or_else(|| v["path"].as_str()))
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+        .or_else(|| {
+            let v = args?;
+            Some(format!(
+                "{} → {}",
+                v["source"].as_str()?,
+                v["destination"].as_str()?
+            ))
+        })
         .or(purpose);
     RecordText { heading, technical }
 }

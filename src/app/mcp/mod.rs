@@ -1,3 +1,6 @@
+pub(crate) mod file_plan;
+pub(crate) mod files;
+mod recovery;
 use crate::{
     session::config::{ConfigStore, Session},
     sftp::mcp_service::McpRemote,
@@ -23,13 +26,26 @@ pub(crate) fn initialize(runtime: &tokio::runtime::Handle) {
         let store = Store::new(&directory).map_err(|_| "STORAGE_ERROR".to_owned())?;
         // Claim the endpoint before starting any profile-owned background work.
         let listener = Listener::bind(&directory).map_err(|_| "BRIDGE_UNAVAILABLE".to_owned())?;
-        let remote = Arc::new(McpRemote::new());
+        let remote = Arc::new(McpRemote::new(&directory));
         let engine =
             Engine::new(store.clone(), remote.clone()).map_err(|_| "STORAGE_ERROR".to_owned())?;
         engine.audit.start_profile(engine.generation.clone());
         let listener_error = Arc::new(Mutex::new(None));
         let error = listener_error.clone();
         let handler = Arc::new(EngineHandler(engine.clone()));
+        let backups = remote.clone();
+        runtime.spawn(async move {
+            loop {
+                if let Err(error) = backups
+                    .backups
+                    .manage(crate::sftp::mcp_service::backups::Manage::Prune)
+                    .await
+                {
+                    tracing::warn!(code=%error.code,"Agent backup maintenance failed");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
         let cleanup = store.clone();
         runtime.spawn(async move {
             loop {
@@ -85,6 +101,18 @@ pub(crate) fn provide_credentials(task: &str, session: Session) -> Result<(), St
     result
 }
 impl crate::TinyShell {
+    pub(crate) fn show_file_backups(
+        &mut self,
+        task: &str,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.mcp_requested_task = Some(format!("backup:{task}"));
+        self.show_ai_settings(5, window, cx);
+    }
+}
+
+impl crate::TinyShell {
     pub(crate) fn poll_mcp(&mut self, cx: &mut gpui::Context<Self>) -> bool {
         if let Ok(service) = service() {
             let stamp = service.engine.configuration_stamp();
@@ -106,6 +134,38 @@ impl crate::TinyShell {
             .unwrap_or(0);
         if stamp == self.mcp_stamp {
             return false;
+        }
+        if let Ok(service) = service()
+            && let Ok(changes) = service.engine.changed_directories(self.mcp_stamp)
+            && !changes.is_empty()
+        {
+            let workspace = self.workspace();
+            for group in workspace.tab_groups() {
+                let Some(handle) = self.sftp_handles.get(&group.id) else {
+                    continue;
+                };
+                let Some(sftp) = group.sftp.as_ref() else {
+                    continue;
+                };
+                let Some(session) = workspace
+                    .tabs()
+                    .iter()
+                    .find(|tab| group.pane_root.contains(&tab.id) && tab.session.is_some())
+                    .and_then(|tab| tab.session.as_ref())
+                else {
+                    continue;
+                };
+                let Some(directories) = changes.get(&session.id) else {
+                    continue;
+                };
+                for path in directories {
+                    if *path == sftp.current_path {
+                        handle.list_dir(path.clone());
+                    } else if sftp.directory_entries.contains_key(path) {
+                        handle.list_directory_tree(path.clone());
+                    }
+                }
+            }
         }
         self.mcp_stamp = stamp;
         true

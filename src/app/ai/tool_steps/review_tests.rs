@@ -32,8 +32,90 @@ fn fixture() -> Review {
         }),
         state: State::AwaitingUser,
         error: None,
-        preview: json!({"old_content":"before\n"}),
+        preview: json!({"old_content":"before\n","new_content":"before\nafter\n","paths":["/tmp/example.txt"],"fingerprint":"fixture","diff":"+after","count":1,"backup_bytes":7}),
     }
+}
+
+fn plan_fixture() -> Review {
+    let mut r = fixture();
+    let id = uuid::Uuid::new_v4().to_string();
+    r.call = Call::parse(
+        "apply_file_changes",
+        json!({
+        "session_id":id,"request_id":id,"changes":[
+            {"op":"write_file","mode":"create","path":"/one","content":"new"},
+            {"op":"delete_file","path":"/two"}
+        ]}),
+    )
+    .unwrap();
+    r.preview = json!({"fingerprint":"scope","count":2,"items":2,
+        "paths":["/one","/two"],"backup_count":1,"backup_bytes":8,"changes":[
+        {"op":"write_file","first_step":0,"fingerprint":"a","count":1,"paths":["/one"],"backup_count":0,"backup_bytes":0,"diff":"+new"},
+        {"op":"delete_file","first_step":1,"fingerprint":"b","count":1,"paths":["/two"],"backup_count":1,"backup_bytes":8}
+    ]});
+    r
+}
+
+#[test]
+fn plan_review_rejects_missing_diffs_and_disjoint_or_incomplete_scopes() {
+    let r = plan_fixture();
+    assert!(crate::app::mcp::files::ready(&r));
+    let mut swapped = r.clone();
+    swapped.preview["paths"][0] = json!("/other");
+    swapped.preview["changes"][0]["paths"][0] = json!("/other");
+    assert!(!crate::app::mcp::files::ready(&swapped));
+    for (ptr, value) in [
+        ("/changes/0/diff", json!(null)),
+        ("/changes/0/fingerprint", json!("")),
+        ("/changes/1/paths/0", json!("/other")),
+        ("/changes/1/first_step", json!(0)),
+        ("/changes/1/op", json!("copy_path")),
+        ("/backup_bytes", json!(0)),
+        ("/changes/1", json!(null)),
+    ] {
+        let mut bad = r.clone();
+        *bad.preview.pointer_mut(ptr).unwrap() = value;
+        assert!(!crate::app::mcp::files::ready(&bad), "{ptr}");
+    }
+}
+
+#[gpui::test]
+fn selecting_a_row_does_not_change_the_approved_plan(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let decisions = Rc::new(RefCell::new(Vec::new()));
+    let captured = decisions.clone();
+    let actions = ReviewActions {
+        backups: Rc::new(|_, _, _| {}),
+        load: Rc::new(|_| Ok(plan_fixture())),
+        decide: Rc::new(move |review, approved, _, _| {
+            captured
+                .borrow_mut()
+                .push((review.preview["paths"].clone(), approved));
+            Ok(())
+        }),
+        authenticate: Rc::new(|_, _, _| panic!("unexpected authentication")),
+    };
+    let size = gpui::size(px(360.), px(900.));
+    let handle = cx.open_window(size, |window, cx| {
+        let view = cx.new(|_| ReviewView::new("pending-write".into(), actions));
+        Root::new(view, window, cx)
+    });
+    let root = handle.root(cx).unwrap();
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.draw(gpui::point(px(0.), px(0.)), size, |_, _| {
+        root.into_any_element()
+    });
+    visual.run_until_parked();
+    let second = visual.debug_bounds("agent-plan-row-1").unwrap();
+    assert!(second.right() <= px(360.));
+    visual.simulate_click(second.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("agent-plan-detail-1").is_some());
+    assert!(decisions.borrow().is_empty());
+    let button = visual.debug_bounds("ai-review-approve").unwrap();
+    visual.simulate_click(button.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(*decisions.borrow(), vec![(json!(["/one", "/two"]), true)]);
 }
 
 #[test]
@@ -56,6 +138,10 @@ fn review_scope_rejects_other_conversations_targets_tasks_and_finished_work() {
     other = review.clone();
     other.state = State::Cancelled;
     assert!(!scope.matches("pending-write", &other));
+    assert!(scope.file_details("pending-write", &other));
+    assert!(!scope.file_details("other-task", &other));
+    other.client = "external-client".into();
+    assert!(!scope.file_details("pending-write", &other));
 }
 
 #[test]
@@ -81,6 +167,7 @@ fn inline_write_review_shows_both_contents_and_submits_only_once(cx: &mut TestAp
     let decisions = Rc::new(RefCell::new(Vec::new()));
     let captured = decisions.clone();
     let actions = ReviewActions {
+        backups: Rc::new(|_, _, _| {}),
         load: Rc::new(|_| Ok(fixture())),
         decide: Rc::new(move |review, approved, _, _| {
             captured.borrow_mut().push((review.id.clone(), approved));
@@ -103,6 +190,7 @@ fn inline_write_review_shows_both_contents_and_submits_only_once(cx: &mut TestAp
     // buttons reach their final positions.
     visual.run_until_parked();
     for id in [
+        "ai-review-diff-pending-write",
         "ai-review-old-pending-write",
         "ai-review-new-pending-write",
         "ai-review-approve",
@@ -131,6 +219,7 @@ fn credential_requests_missing_previews_and_load_errors_cannot_be_approved(
     let current = Rc::new(RefCell::new(Ok(fixture())));
     let source = current.clone();
     let actions = ReviewActions {
+        backups: Rc::new(|_, _, _| {}),
         load: Rc::new(move |_| source.borrow().clone()),
         decide: Rc::new(|_, _, _, _| panic!("no decision was requested")),
         authenticate: Rc::new(|_, _, _| {}),
@@ -189,6 +278,7 @@ fn command_review_keeps_full_command_and_can_retry_a_failed_rejection(cx: &mut T
     });
     let displayed = review.clone();
     let actions = ReviewActions {
+        backups: Rc::new(|_, _, _| {}),
         load: Rc::new(move |_| Ok(review.clone())),
         decide: Rc::new(move |actual, approved, _, _| {
             assert!(same_operation(&displayed, actual));

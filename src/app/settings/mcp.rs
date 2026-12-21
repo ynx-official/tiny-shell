@@ -1,10 +1,12 @@
 //! MCP settings own transient UI state; authorization and execution remain in the engine.
 mod access;
 mod ai_access;
+mod backups;
 mod clients;
 mod model;
 mod permissions;
 mod tasks;
+mod workspace;
 
 use super::page::{SettingGroup, SettingItem, SettingPage};
 use crate::{
@@ -63,6 +65,7 @@ struct Snapshot {
     ai_policy: Option<AiPolicy>,
     targets: Vec<Target>,
     clients: Vec<Registration>,
+    pending: usize,
     reviews: Vec<Review>,
     history: Vec<serde_json::Value>,
     bridge_error: Option<String>,
@@ -71,6 +74,8 @@ struct Snapshot {
 
 struct McpPanel {
     owner: Entity<TinyShell>,
+    backups: backups::Panel,
+    workspace: workspace::State,
     search: Entity<InputState>,
     tab: usize,
     authorized_only: bool,
@@ -108,12 +113,20 @@ impl McpPanel {
             }
         });
         // Keyed state forwards notifications; observing its owner creates a render loop.
-        let initial_tab = if owner.read(cx).mcp_requested_task.is_some() {
+        let request = owner.read(cx).mcp_requested_task.as_deref();
+        let selected = request
+            .and_then(|s| s.strip_prefix("backup:"))
+            .map(str::to_owned);
+        let initial_tab = if selected.is_some() {
+            4
+        } else if request.is_some() {
             3
         } else {
             0
         };
         Self {
+            backups: backups::Panel::new(selected),
+            workspace: workspace::State::Initial,
             owner,
             search,
             tab: initial_tab,
@@ -145,6 +158,7 @@ impl McpPanel {
             ai_policy: None,
             targets: self.targets(cx),
             clients: Vec::new(),
+            pending: 0,
             reviews: Vec::new(),
             history: Vec::new(),
             bridge_error: None,
@@ -165,11 +179,15 @@ impl McpPanel {
                     Ok(clients) => snapshot.clients = clients,
                     Err(_) => snapshot.data_error = Some("STORAGE_ERROR".into()),
                 }
-                match service.engine.reviews() {
-                    Ok(reviews) => snapshot.reviews = reviews,
+                match service.engine.pending_task_ids() {
+                    Ok(ids) => snapshot.pending = ids.len(),
                     Err(e) => snapshot.data_error = Some(e.code),
                 }
                 if self.tab == 3 {
+                    match service.engine.reviews() {
+                        Ok(reviews) => snapshot.reviews = reviews,
+                        Err(e) => snapshot.data_error = Some(e.code),
+                    }
                     match service.engine.store.audit_tail() {
                         Ok(records) => snapshot.history = records,
                         Err(_) => snapshot.data_error = Some("STORAGE_ERROR".into()),
@@ -273,11 +291,7 @@ impl McpPanel {
                 .filter(|t| p.authorized(&t.id, &t.digest))
                 .count()
         });
-        let pending = snapshot
-            .reviews
-            .iter()
-            .filter(|r| r.state == tiny_shell_mcp::tasks::State::AwaitingUser)
-            .count();
+        let pending = snapshot.pending;
         let status = if !ready {
             t!("mcp_unavailable").to_string()
         } else if enabled {
@@ -409,15 +423,12 @@ impl McpPanel {
 impl Render for McpPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snapshot = self.snapshot(cx);
-        let pending = snapshot
-            .reviews
-            .iter()
-            .filter(|r| r.state == tiny_shell_mcp::tasks::State::AwaitingUser)
-            .count();
+        let pending = snapshot.pending;
         let content = match self.tab {
             0 => self.render_ai_access(&snapshot, window, cx),
             2 => self.render_clients(&snapshot, window, cx),
             3 => self.render_tasks(&snapshot, window, cx),
+            4 => self.render_backups(&snapshot, window, cx),
             _ => self.render_access(&snapshot, window, cx),
         };
         // The settings page has a native title, page header and group gutters.
@@ -452,12 +463,22 @@ impl Render for McpPanel {
                     } else {
                         format!("{} ({pending})", t!("mcp_tab_tasks"))
                     }))
+                    .child(Tab::new().label(t!("agent_backups").to_string()))
+                    .menu(true)
                     .on_click(cx.listener(|this, index, _, cx| {
+                        if *index == 4 {
+                            this.backups.reload();
+                            if !matches!(this.workspace, workspace::State::Loading) {
+                                this.workspace = workspace::State::Initial;
+                            }
+                        }
                         this.tab = *index;
                         cx.notify();
                     })),
             )
-            .child(self.render_header(&snapshot, cx))
+            .when(self.tab != 4, |panel| {
+                panel.child(self.render_header(&snapshot, cx))
+            })
             .when_some(visible_error, |panel, error| {
                 panel.child(
                     div()
@@ -475,13 +496,15 @@ impl Render for McpPanel {
                     .overflow_y_scroll()
                     .gap_3()
                     .child(content)
-                    .child(
-                        div()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .pt_3()
-                            .child(hint(t!("mcp_data_hint").to_string(), cx)),
-                    ),
+                    .when(self.tab != 4, |body| {
+                        body.child(
+                            div()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .pt_3()
+                                .child(hint(t!("mcp_data_hint").to_string(), cx)),
+                        )
+                    }),
             )
     }
 }

@@ -88,7 +88,14 @@ pub(super) fn record_icon(tool: &str) -> IconName {
         "model" => IconName::Bot,
         "run_command" | "open_session" | "close_session" => IconName::SquareTerminal,
         "read_file" | "write_file" => IconName::File,
-        "list_directory" => IconName::Folder,
+        "list_directory" | "directory_tree" | "delete_directory" | "create_directory" => {
+            IconName::Folder
+        }
+        name if tiny_shell_mcp::contracts::is_file_mutation(name)
+            || tiny_shell_mcp::contracts::is_file_query(name) =>
+        {
+            IconName::File
+        }
         "budget" => IconName::CircleCheck,
         _ => IconName::Network,
     }

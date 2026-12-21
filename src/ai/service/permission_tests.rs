@@ -136,3 +136,43 @@ fn old_history_defaults_to_global_and_explicit_choices_round_trip() -> Result<()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn recovery_reserves_only_the_originating_conversation_until_stopped() -> Result<()> {
+    let workspace = crate::session::config::TempWorkspace::initialize_in(
+        std::env::temp_dir().join("tiny-shell-ai-recovery-tests"),
+    )?;
+    let service = tests::fixture(
+        workspace.path().to_owned(),
+        tests::provider("127.0.0.1:1".parse()?),
+        None,
+    )?;
+    let bound = BoundTarget {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: "fixture".into(),
+        host: "fixture.invalid".into(),
+        port: 22,
+        user: "fixture".into(),
+        digest: "fixture-digest".into(),
+    };
+    let target = bound.remote();
+    let id = service.create(Some(bound))?;
+    let mut changed = target.clone();
+    changed.digest = "changed".into();
+    assert!(service.reserve_recovery(&id, &changed).is_err());
+    let guard = service
+        .reserve_recovery(&id, &target)
+        .map_err(|e| anyhow!(e.code))?;
+    assert!(service.reserve_recovery(&id, &target).is_err());
+    assert!(
+        service
+            .set_conversation_mode(&id, Some(Mode::Full))
+            .is_err()
+    );
+    service.stop(&id);
+    assert!(*guard.cancel.borrow());
+    drop(guard);
+    assert!(service.reserve_recovery(&id, &target).is_ok());
+    service.audit.close().await?;
+    Ok(())
+}

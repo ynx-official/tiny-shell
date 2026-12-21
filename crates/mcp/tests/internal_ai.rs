@@ -165,6 +165,26 @@ async fn conversation_overrides_control_execution_without_changing_global_or_sib
             .await
             .unwrap()["result"]["session_id"]
             .clone();
+        let tree = client.call(Call::parse("directory_tree", json!({"session_id":session,"path":"/","request_id":uuid::Uuid::new_v4().to_string()})).unwrap()).await.unwrap();
+        task_state(&engine, tree["task_id"].as_str().unwrap(), State::Succeeded).await?;
+        let deletion=client.call(Call::parse("delete_file",json!({"session_id":session,"path":"/fixture","request_id":uuid::Uuid::new_v4().to_string()})).unwrap()).await;
+        match mode {
+            Mode::ReadOnly => assert_eq!(deletion.unwrap_err().code, "PERMISSION_DENIED"),
+            Mode::Controlled => {
+                let ticket = deletion.unwrap();
+                let task = ticket["task_id"].as_str().unwrap();
+                task_state(&engine, task, State::AwaitingUser).await?;
+                engine.approve(task, false).unwrap();
+            }
+            Mode::Full => {
+                task_state(
+                    &engine,
+                    deletion.unwrap()["task_id"].as_str().unwrap(),
+                    State::Succeeded,
+                )
+                .await?
+            }
+        }
         let result = client.call(Call::parse("run_command", json!({"session_id":session,"command":"printf fixture","request_id":uuid::Uuid::new_v4().to_string()})).unwrap()).await;
         match mode {
             Mode::ReadOnly => assert_eq!(result.unwrap_err().code, "PERMISSION_DENIED"),

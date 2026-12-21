@@ -14,10 +14,12 @@ use tiny_shell_mcp::{contracts::Call, engine::Review, tasks::State};
 
 pub(crate) type LoadReview = Rc<dyn Fn(&str) -> Result<Review, String>>;
 type DecideReview = Rc<dyn Fn(&Review, bool, &mut Window, &mut App) -> Result<(), String>>;
+type BackupAction = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type AuthenticateReview = Rc<dyn Fn(&Review, &mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub(crate) struct ReviewActions {
+    pub backups: BackupAction,
     pub load: LoadReview,
     pub decide: DecideReview,
     pub authenticate: AuthenticateReview,
@@ -37,11 +39,18 @@ impl ReviewScope {
         }
     }
     pub fn matches(&self, task: &str, review: &Review) -> bool {
+        self.owns(task, review) && review.state == State::AwaitingUser
+    }
+    pub fn file_details(&self, task: &str, review: &Review) -> bool {
+        self.owns(task, review)
+            && (review.state.terminal() || review.state == State::Running)
+            && review.call.file_mutation()
+    }
+    fn owns(&self, task: &str, review: &Review) -> bool {
         review.id == task
             && review.client == self.client
             && review.target.id == self.target_id
             && review.target.digest == self.target_digest
-            && review.state == State::AwaitingUser
     }
 }
 
@@ -97,7 +106,7 @@ impl ReviewView {
 }
 
 impl Render for ReviewView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = v_flex().w_full().min_w_0().gap_2().px_3().pb_3();
         if let Some(approved) = self.submitted {
             return body.child(
@@ -112,7 +121,8 @@ impl Render for ReviewView {
             );
         }
         let review = match (self.actions.load)(&self.task) {
-            Ok(review) => review,
+            Ok(review) if review.state == State::AwaitingUser => review,
+            Ok(_) => return body.child(unavailable("TASK_NOT_PENDING", cx)),
             Err(code) => {
                 return body.child(unavailable(&code, cx));
             }
@@ -152,30 +162,28 @@ impl Render for ReviewView {
                         cx,
                     ));
                 }
-                Call::WriteFile(file) => {
-                    body = body.child(super::view::raw_block(
-                        format!("ai-review-path-{}", review.id),
-                        t!("ai_review_path").to_string(),
-                        file.path.clone(),
-                        cx,
-                    ));
-                    if let Some(old) = review.preview["old_content"].as_str() {
-                        body = body.child(super::view::raw_block(
-                            format!("ai-review-old-{}", review.id),
-                            t!("mcp_old_content").to_string(),
-                            old.into(),
-                            cx,
-                        ));
+                Call::ApplyFileChanges(_) => {
+                    if let Some(panel) = crate::app::mcp::file_plan::render(&review, window, cx) {
+                        body = body.child(panel);
                     } else {
                         can_approve = false;
                         body = body.child(unavailable("PREVIEW_UNAVAILABLE", cx));
                     }
-                    body = body.child(super::view::raw_block(
-                        format!("ai-review-new-{}", review.id),
-                        t!("mcp_new_content").to_string(),
-                        file.content.clone(),
-                        cx,
-                    ));
+                }
+                call if call.file_mutation() => {
+                    if let Some(blocks) = crate::app::mcp::files::blocks(&review) {
+                        for (id, key, value) in blocks {
+                            body = body.child(super::view::raw_block(
+                                format!("ai-review-{id}-{}", review.id),
+                                t!(key).to_string(),
+                                value,
+                                cx,
+                            ));
+                        }
+                    } else {
+                        can_approve = false;
+                        body = body.child(unavailable("PREVIEW_UNAVAILABLE", cx));
+                    }
                 }
                 _ => {
                     can_approve = false;
@@ -214,12 +222,20 @@ impl Render for ReviewView {
                     }),
             );
         } else if can_approve {
+            let group = matches!(review.call, Call::ApplyFileChanges(_));
             body = body.child(
                 div()
                     .text_xs()
                     .whitespace_normal()
                     .text_color(cx.theme().muted_foreground)
-                    .child(t!("ai_review_once").to_string()),
+                    .child(
+                        t!(if group {
+                            "agent_plan_notice"
+                        } else {
+                            "ai_review_once"
+                        })
+                        .to_string(),
+                    ),
             );
             let approve = review.clone();
             buttons = buttons.child(
@@ -227,7 +243,14 @@ impl Render for ReviewView {
                     .debug_selector(|| "ai-review-approve".into())
                     .small()
                     .primary()
-                    .label(t!("mcp_approve").to_string())
+                    .label(
+                        t!(if group {
+                            "agent_approve_plan"
+                        } else {
+                            "mcp_approve"
+                        })
+                        .to_string(),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.decide(&approve, true, window, cx);

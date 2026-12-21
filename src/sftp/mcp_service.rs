@@ -16,7 +16,7 @@ use std::{
 };
 use tiny_shell_mcp::{
     contracts::{Call, Failure, MAX_OUTPUT, MAX_TEXT, Result, WriteMode},
-    engine::{Remote, Target},
+    engine::{FileProgress, Remote, Target},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -24,15 +24,22 @@ use tokio::{
 };
 
 type Ssh = Arc<russh::client::Handle<SftpClientHandler>>;
+pub(crate) mod backups;
+mod operations;
+mod query;
+mod stream;
 #[cfg(test)]
 #[path = "mcp_service_tests.rs"]
 mod tests;
+pub(crate) mod workspace;
 struct Connection {
     ssh: Ssh,
     sftp: Arc<SftpSession>,
     write: tokio::sync::Mutex<()>,
+    pages: Mutex<query::Pages>,
 }
 pub(crate) struct McpRemote {
+    pub(crate) backups: backups::Vault,
     sessions: Mutex<HashMap<String, Arc<Connection>>>,
     credentials: Mutex<HashMap<String, Session>>,
     #[cfg(test)]
@@ -41,8 +48,9 @@ pub(crate) struct McpRemote {
     test_known_hosts: Option<std::path::PathBuf>,
 }
 impl McpRemote {
-    pub fn new() -> Self {
+    pub fn new(profile: &std::path::Path) -> Self {
         Self {
+            backups: backups::Vault::new(profile),
             sessions: Mutex::new(HashMap::new()),
             credentials: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -142,10 +150,12 @@ async fn no_links(sftp: &SftpSession, path: &str, allow_missing: bool) -> Result
         current.push('/');
         current.push_str(piece);
         match sftp.symlink_metadata(&current).await {
-            Ok(metadata) if metadata.is_symlink() => {
-                return Err(Failure::new("SYMLINK_NOT_ALLOWED"));
-            }
-            Ok(_) => {}
+            Ok(metadata) => match query::kind(&metadata) {
+                "directory" => {}
+                "file" if i + 1 == pieces.len() => {}
+                "symlink" => return Err(Failure::new("SYMLINK_NOT_ALLOWED")),
+                _ => return Err(Failure::new("UNSUPPORTED_FILE_TYPE")),
+            },
             Err(_)
                 if allow_missing
                     && i + 1 == pieces.len()
@@ -160,7 +170,7 @@ async fn read(sftp: &SftpSession, path: &str) -> Result<RemoteTextFile> {
         .metadata(path)
         .await
         .map_err(|_| Failure::new("FILE_ERROR"))?;
-    if !meta.is_regular() || meta.size.is_some_and(|s| s > MAX_TEXT as u64) {
+    if query::kind(&meta) != "file" || meta.size.is_some_and(|s| s > MAX_TEXT as u64) {
         return Err(Failure::new("FILE_LIMIT"));
     }
     let file = sftp
@@ -175,8 +185,12 @@ async fn read(sftp: &SftpSession, path: &str) -> Result<RemoteTextFile> {
     if bytes.len() > MAX_TEXT {
         return Err(Failure::new("FILE_LIMIT"));
     }
-    text_file::decode_remote_text(bytes, meta.mtime, meta.permissions)
-        .map_err(|_| Failure::new("UNSUPPORTED_ENCODING"))
+    let file = text_file::decode_remote_text(bytes, meta.mtime, meta.permissions)
+        .map_err(|_| Failure::new("UNSUPPORTED_ENCODING"))?;
+    if file.content.contains('\0') {
+        return Err(Failure::new("UNSUPPORTED_ENCODING"));
+    }
+    Ok(file)
 }
 #[async_trait]
 impl Remote for McpRemote {
@@ -192,28 +206,25 @@ impl Remote for McpRemote {
             .map(|s| target(s, &config))
             .collect())
     }
-    async fn prepare(&self, _target: &Target, session: &str, call: &Call) -> Result<Value> {
-        if let Call::WriteFile(p) = call {
-            let connection = self.connection(session)?;
-            no_links(&connection.sftp, &p.path, p.mode == WriteMode::Create).await?;
-            if p.mode == WriteMode::Update {
-                let file = read(&connection.sftp, &p.path).await?;
-                if p.expected_version.as_deref() != Some(&revision(&file)) {
-                    return Err(Failure::new("FILE_CONFLICT"));
-                }
-                return Ok(json!({"old_content":file.content,"new_content":p.content}));
-            }
-            if connection
-                .sftp
-                .try_exists(&p.path)
-                .await
-                .map_err(|_| Failure::new("FILE_ERROR"))?
-            {
-                return Err(Failure::new("FILE_CONFLICT"));
-            }
-            return Ok(json!({"old_content":"","new_content":p.content}));
+    async fn prepare(&self, target: &Target, session: &str, call: &Call) -> Result<Value> {
+        let conn = self.connection(session)?;
+        operations::preview(self, &conn, target, call).await
+    }
+    async fn execute_task(
+        &self,
+        review: &tiny_shell_mcp::engine::Review,
+        session: &str,
+        context: &tiny_shell_mcp::audit::Context,
+        cancel: watch::Receiver<bool>,
+        progress: &(dyn Fn(FileProgress) + Sync),
+    ) -> Result<Value> {
+        if !review.call.file_mutation() {
+            return self
+                .execute(&review.target, session, &review.call, cancel)
+                .await;
         }
-        Ok(json!({}))
+        let conn = self.connection(session)?;
+        operations::commit(self, &conn, review, context, cancel, progress).await
     }
     async fn execute(
         &self,
@@ -295,6 +306,7 @@ impl Remote for McpRemote {
                         ssh,
                         sftp: Arc::new(sftp),
                         write: tokio::sync::Mutex::new(()),
+                        pages: Mutex::default(),
                     }),
                 );
             return Ok(json!({"session_id":id}));
@@ -356,131 +368,48 @@ impl Remote for McpRemote {
                 )
             }
             Call::ListDirectory(p) => {
-                // High-level read_dir eagerly collects entries; a raw channel enforces our cap while reading.
-                let channel = connection
-                    .ssh
-                    .channel_open_session()
-                    .await
-                    .map_err(|_| Failure::new("FILE_ERROR"))?;
-                channel
-                    .request_subsystem(true, "sftp")
-                    .await
-                    .map_err(|_| Failure::new("SFTP_UNAVAILABLE"))?;
-                let raw = russh_sftp::client::RawSftpSession::new(channel.into_stream());
-                raw.init().await.map_err(|_| Failure::new("FILE_ERROR"))?;
-                let directory = raw
-                    .opendir(&p.path)
-                    .await
-                    .map_err(|_| Failure::new("FILE_ERROR"))?
-                    .handle;
-                let mut entries = Vec::new();
-                let mut size = 0;
-                let result = async {
-                    loop {
-                        match raw.readdir(&directory).await {
-                            Ok(batch) => {
-                                if batch.files.is_empty() {
-                                    return Err(Failure::new("DIRECTORY_LIMIT"));
-                                }
-                                for file in batch
-                                    .files
-                                    .into_iter()
-                                    .filter(|f| !matches!(f.filename.as_str(), "." | ".."))
-                                {
-                                    size += file.filename.len();
-                                    if entries.len() >= 10000 || size > MAX_OUTPUT {
-                                        return Err(Failure::new("DIRECTORY_LIMIT"));
-                                    }
-                                    entries.push(file);
-                                }
-                            }
-                            Err(russh_sftp::client::error::Error::Status(status))
-                                if status.status_code == russh_sftp::protocol::StatusCode::Eof =>
-                            {
-                                break;
-                            }
-                            Err(_) => return Err(Failure::new("FILE_ERROR")),
-                        }
-                    }
-                    Ok(())
-                }
-                .await;
-                let _ = raw.close(directory).await;
-                let _ = raw.close_session();
-                result?;
-                entries.sort_by(|a, b| a.filename.cmp(&b.filename));
-                let page=entries.iter().skip(p.offset).take(p.limit).map(|e|{let meta=&e.attrs;json!({"name":e.filename,"type":if meta.is_symlink(){"symlink"}else if meta.is_dir(){"directory"}else{"file"},"size":meta.size,"modified":meta.mtime})}).collect::<Vec<_>>();
+                let entries = query::entries(&connection, &p.path).await?;
+                let page=entries.iter().skip(p.offset).take(p.limit).map(|e|{let meta=&e.attrs;json!({"name":e.filename,"type":query::kind(meta),"size":meta.size,"modified":meta.mtime})}).collect::<Vec<_>>();
                 Ok(
                     json!({"entries":page,"next_offset":(p.offset.saturating_add(p.limit)<entries.len()).then_some(p.offset.saturating_add(p.limit))}),
                 )
             }
             Call::ReadFile(p) => {
+                no_links(&connection.sftp, &p.path, false).await?;
                 let file = read(&connection.sftp, &p.path).await?;
+                query::text_page(&file, p)
+            }
+            Call::ReadLocalFile(_) | Call::ListLocalDirectory(_) | Call::CompareFiles(_) => {
+                tokio::select! {
+                    result=tokio::time::timeout(Duration::from_secs(60),operations::workspace_query(self,&connection,call))=>result.map_err(|_|Failure::new("TIMEOUT"))?,
+                    _=cancel.changed()=>Err(Failure::new("CANCELLED")),
+                }
+            }
+            Call::ReadFileChunk(p) => {
+                tokio::select! {
+                    result=tokio::time::timeout(Duration::from_secs(60),stream::chunk(&connection.sftp,p))=>result.map_err(|_|Failure::new("TIMEOUT"))?,
+                    _=cancel.changed()=>Err(Failure::new("CANCELLED")),
+                }
+            }
+            Call::FileInfo(p) => {
+                no_links(&connection.sftp, &p.path, false).await?;
+                let meta = connection
+                    .sftp
+                    .symlink_metadata(&p.path)
+                    .await
+                    .map_err(|_| Failure::new("FILE_ERROR"))?;
                 Ok(
-                    json!({"content":file.content,"encoding":file.format.encoding.label(),"line_ending":format!("{:?}",file.format.line_ending),"version":revision(&file),"size":file.revision.size}),
+                    json!({"path":p.path,"type":query::kind(&meta),"size":meta.size,"modified":meta.mtime,"permissions":meta.permissions}),
                 )
             }
-            Call::WriteFile(p) => {
-                let _saving = connection.write.lock().await;
-                no_links(&connection.sftp, &p.path, p.mode == WriteMode::Create).await?;
-                if p.mode == WriteMode::Create {
-                    let content = p.content.replace("\r\n", "\n");
-                    let mut file = connection
-                        .sftp
-                        .open_with_flags(
-                            &p.path,
-                            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
-                        )
-                        .await
-                        .map_err(|_| Failure::new("FILE_CONFLICT"))?;
-                    file.write_all(content.as_bytes())
-                        .await
-                        .map_err(|_| Failure::new("OUTCOME_UNKNOWN"))?;
-                    file.flush()
-                        .await
-                        .map_err(|_| Failure::new("OUTCOME_UNKNOWN"))?;
-                    drop(file);
-                } else {
-                    let file = read(&connection.sftp, &p.path).await?;
-                    if p.expected_version.as_deref() != Some(&revision(&file)) {
-                        return Err(Failure::new("FILE_CONFLICT"));
-                    }
-                    let bytes = text_file::encode_remote_text(&p.content, file.format)
-                        .map_err(|_| Failure::new("UNSUPPORTED_ENCODING"))?;
-                    if bytes.len() > MAX_TEXT {
-                        return Err(Failure::new("FILE_LIMIT"));
-                    }
-                    let save = RemoteTextSave {
-                        remote_path: p.path.clone(),
-                        content: p.content.clone(),
-                        format: file.format,
-                        expected_revision: file.revision,
-                        force: false,
-                    };
-                    // Do not abort during replacement: existing save performs rollback and read-back validation.
-                    match text_file::save_remote_text_file_limited(
-                        &connection.sftp,
-                        save,
-                        MAX_TEXT as u64,
-                        true,
-                    )
-                    .await
-                    .map_err(|_| Failure::new("OUTCOME_UNKNOWN"))?
-                    {
-                        SaveRemoteTextOutcome::Conflict(_) => {
-                            return Err(Failure::new("FILE_CONFLICT"));
-                        }
-                        SaveRemoteTextOutcome::Saved(_) => {}
-                    }
+            Call::DirectoryTree(_) | Call::SearchFiles(_) | Call::SearchContent(_) => {
+                tokio::select! {
+                    result=tokio::time::timeout(Duration::from_secs(60),query::scan(&connection,call))=>result.map_err(|_|Failure::new("TIMEOUT"))?,
+                    _=cancel.changed()=>Err(Failure::new("CANCELLED")),
                 }
-                let file = read(&connection.sftp, &p.path)
-                    .await
-                    .map_err(|_| Failure::new("OUTCOME_UNKNOWN"))?;
-                if file.content != p.content.replace("\r\n", "\n") {
-                    return Err(Failure::new("OUTCOME_UNKNOWN"));
-                }
-                Ok(json!({"version":revision(&file),"size":file.revision.size}))
             }
+            // A direct call has no trusted approval scope or audit identity.
+            call if call.file_mutation() => Err(Failure::new("PREVIEW_UNAVAILABLE")),
             _ => Err(Failure::new("INVALID_ARGUMENT")),
         }
     }

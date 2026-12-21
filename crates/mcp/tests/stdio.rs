@@ -101,7 +101,7 @@ impl BridgeProcess {
             .await?;
         assert_eq!(
             response["result"]["tools"].as_array().map(Vec::len),
-            Some(10)
+            Some(28)
         );
         Ok(())
     }
@@ -251,7 +251,7 @@ async fn helper_performs_real_stdio_handshake_and_reports_offline_app() -> anyho
             Some(1) => assert!(response["result"]["capabilities"]["tools"].is_object()),
             Some(2) => assert_eq!(
                 response["result"]["tools"].as_array().map(Vec::len),
-                Some(10)
+                Some(28)
             ),
             Some(3) => {
                 assert_eq!(response["result"]["isError"], true);

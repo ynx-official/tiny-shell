@@ -35,6 +35,16 @@ pub struct Target {
     #[serde(skip)]
     pub digest: String,
 }
+/// Task progress contains counts only. It must not carry local paths, file
+/// contents or data from the immutable approval snapshot.
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum FileProgress {
+    Checking,
+    BackingUp { completed: usize, total: usize },
+    Verifying,
+    Applying { completed: usize, total: usize },
+}
 #[async_trait]
 pub trait Remote: Send + Sync {
     fn app_version(&self) -> &'static str {
@@ -51,6 +61,19 @@ pub trait Remote: Send + Sync {
         call: &Call,
         cancel: watch::Receiver<bool>,
     ) -> Result<Value>;
+    /// Preserve the prepared scope across approval. Only the engine supplies this
+    /// association; none of these identifiers are accepted from tool arguments.
+    async fn execute_task(
+        &self,
+        review: &Review,
+        session: &str,
+        _context: &crate::audit::Context,
+        cancel: watch::Receiver<bool>,
+        _progress: &(dyn Fn(FileProgress) + Sync),
+    ) -> Result<Value> {
+        self.execute(&review.target, session, &review.call, cancel)
+            .await
+    }
     async fn close(&self, session: &str);
 }
 #[derive(Clone, Serialize)]
@@ -74,6 +97,7 @@ struct Task {
     created: Instant,
     awaiting_since: Option<Instant>,
     finished: Option<Instant>,
+    file_change_stamp: u64,
     approved: bool,
     result: Value,
     cancel: watch::Sender<bool>,
@@ -220,6 +244,58 @@ impl Engine {
             }
         }
     }
+    /// UI windows consume changes independently. Never clone text previews on every poll.
+    pub fn changed_directories(
+        &self,
+        since: u64,
+    ) -> Result<HashMap<String, std::collections::HashSet<String>>> {
+        let inner = self.lock()?;
+        let mut result = HashMap::new();
+        for task in inner.tasks.values().filter(|t| t.file_change_stamp > since) {
+            let preview = &task.review.preview;
+            let paths = preview["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .chain(preview["destination"].as_str())
+                .chain(preview["source"].as_str())
+                .chain(
+                    preview["moves"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str),
+                );
+            let mut remote_paths = paths.filter(|path| path.starts_with('/')).peekable();
+            if remote_paths.peek().is_none() {
+                continue;
+            }
+            let dirs = result
+                .entry(task.review.target.id.clone())
+                .or_insert_with(std::collections::HashSet::new);
+            for path in remote_paths {
+                if let Some((dir, _)) = path.rsplit_once('/') {
+                    dirs.insert(if dir.is_empty() {
+                        "/".to_owned()
+                    } else {
+                        dir.to_owned()
+                    });
+                }
+            }
+        }
+        Ok(result)
+    }
+    /// Badge counts and audit links should not clone full file bodies or diffs.
+    pub fn pending_task_ids(&self) -> Result<std::collections::HashSet<String>> {
+        Ok(self
+            .lock()?
+            .tasks
+            .values()
+            .filter(|task| task.review.state == State::AwaitingUser)
+            .map(|task| task.review.id.clone())
+            .collect())
+    }
     pub fn reviews(&self) -> Result<Vec<Review>> {
         let inner = self.lock()?;
         let mut tasks = inner.tasks.values().collect::<Vec<_>>();
@@ -249,7 +325,13 @@ impl Engine {
         let expired = inner
             .sessions
             .iter()
-            .filter(|(_, s)| s.last_used.elapsed() > Duration::from_secs(600))
+            .filter(|(id, s)| {
+                s.last_used.elapsed() > Duration::from_secs(600)
+                    && !inner
+                        .tasks
+                        .values()
+                        .any(|t| !t.review.state.terminal() && t.session == **id)
+            })
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for session in &expired {
@@ -424,7 +506,15 @@ impl Engine {
             return;
         }
         match result {
-            Ok(data) if *task.cancel.borrow() => {
+            // A cancellation racing a completed, verified file write does not
+            // erase evidence already committed to the local journal.
+            Ok(data)
+                if *task.cancel.borrow()
+                    && !(task.review.call.file_mutation()
+                        && data["completed"].as_u64().is_some_and(|n| n > 0)
+                        && data["completed"] == data["total"]
+                        && data["uncertain"] == false) =>
+            {
                 task.result = data;
                 task.review.state = State::OutcomeUnknown;
                 task.review.error = Some(Failure::new("OUTCOME_UNKNOWN"));
@@ -462,6 +552,7 @@ impl Engine {
             }
             Err(error)
                 if error.code == "AUTH_REQUIRED"
+                    && !*task.cancel.borrow()
                     && matches!(task.review.call, Call::OpenSession(_)) =>
             {
                 task.review.state = State::AwaitingUser;
@@ -487,6 +578,34 @@ impl Engine {
             }
         }
         task.finished = Some(Instant::now());
+        if let Some(preview) = task.review.preview.as_object_mut() {
+            preview.remove("progress");
+        }
+        if task.review.call.file_mutation() && task.review.preview.is_object() {
+            for key in [
+                "completed",
+                "stopped_at",
+                "failed",
+                "unknown",
+                "not_attempted",
+                "required_bytes",
+                "available_bytes",
+                "change_index",
+            ] {
+                if let Some(value) = task.result.get(key) {
+                    task.review.preview[key] = value.clone();
+                }
+            }
+            if let Some(outcomes) = task.result.get("changes") {
+                task.review.preview["outcomes"] = outcomes.clone();
+            }
+        }
+        if task.review.call.file_mutation()
+            && (matches!(task.review.state, State::Succeeded | State::OutcomeUnknown)
+                || task.result["completed"].as_u64().is_some_and(|n| n > 0))
+        {
+            task.file_change_stamp = self.stamp().wrapping_add(1);
+        }
         drop(inner);
         self.changed();
         self.audit(id);
@@ -554,13 +673,14 @@ impl Engine {
             self.changed();
             Ok((
                 task.review.clone(),
+                task.audit_context.clone(),
                 task.session.clone(),
                 task.revision,
                 task.approved,
                 task.cancel.subscribe(),
             ))
         })();
-        let (review, session, revision, approved, cancel) = match job {
+        let (mut review, context, session, revision, approved, mut cancel) = match job {
             Ok(j) => j,
             Err(e) => {
                 if e.code == "BUSY" {
@@ -580,13 +700,14 @@ impl Engine {
             self.finish(&id, Err(Failure::new("CLIENT_REVOKED")));
             return;
         }
-        if !approved && matches!(review.call, Call::WriteFile(_)) {
-            match self
-                .remote
-                .prepare(&review.target, &session, &review.call)
-                .await
-            {
+        if !approved && review.call.file_mutation() {
+            let prepared = tokio::select! {
+                result=self.remote.prepare(&review.target,&session,&review.call)=>result,
+                _=cancel.changed()=>Err(Failure::new("CANCELLED")),
+            };
+            match prepared {
                 Ok(preview) => {
+                    review.preview = preview.clone();
                     if let Ok(mut inner) = self.lock()
                         && let Some(task) = inner.tasks.get_mut(&id)
                     {
@@ -598,6 +719,10 @@ impl Engine {
                     return;
                 }
             }
+        }
+        if *cancel.borrow() {
+            self.finish(&id, Err(Failure::new("CANCELLED")));
+            return;
         }
         let needs_approval = self
             .lock()
@@ -618,11 +743,15 @@ impl Engine {
                     json!({"approval_kind":"operation_permission"}),
                 );
             }
+            // Cancellation may have raced the transition into AwaitingUser.
+            if *cancel.borrow() {
+                self.finish(&id, Err(Failure::new("CANCELLED")));
+            }
             self.changed();
             return;
         }
         if *cancel.borrow() {
-            self.finish(&id, Err(Failure::new("OUTCOME_UNKNOWN")));
+            self.finish(&id, Err(Failure::new("CANCELLED")));
             return;
         }
         if let Err(e) = self
@@ -663,9 +792,21 @@ impl Engine {
             self.finish(&id, Err(error));
             return;
         }
+        let progress = |update: FileProgress| {
+            if let Ok(mut inner) = self.lock()
+                && let Some(task) = inner.tasks.get_mut(&id)
+                && task.review.state == State::Running
+                && task.review.call.file_mutation()
+                && task.review.preview.is_object()
+            {
+                task.review.preview["progress"] = json!(update);
+                task.result["progress"] = json!(update);
+                self.changed();
+            }
+        };
         let mut result = self
             .remote
-            .execute(&review.target, &session, &review.call, cancel)
+            .execute_task(&review, &session, &context, cancel, &progress)
             .await;
         if matches!(review.call, Call::OpenSession(_))
             && (*cancelled.borrow()
@@ -736,7 +877,13 @@ impl Engine {
             let expired = inner
                 .sessions
                 .iter()
-                .filter(|(_, s)| s.last_used.elapsed() > Duration::from_secs(600))
+                .filter(|(id, s)| {
+                    s.last_used.elapsed() > Duration::from_secs(600)
+                        && !inner
+                            .tasks
+                            .values()
+                            .any(|t| !t.review.state.terminal() && t.session == **id)
+                })
                 .map(|(id, _)| id.clone())
                 .collect::<Vec<_>>();
             for session in expired {
@@ -930,6 +1077,7 @@ impl Engine {
                     created: Instant::now(),
                     awaiting_since: None,
                     finished: None,
+                    file_change_stamp: 0,
                     approved: false,
                     result: json!({}),
                     cancel,

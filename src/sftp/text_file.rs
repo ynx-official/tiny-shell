@@ -385,14 +385,11 @@ pub(super) async fn read_remote_text_file_limited(
 
 async fn write_remote_temp_file(
     sftp: &SftpSession,
+    mut file: russh_sftp::client::fs::File,
     remote: &str,
     bytes: &[u8],
     permissions: Option<u32>,
 ) -> Result<()> {
-    let mut file = sftp
-        .create(remote)
-        .await
-        .with_context(|| format!("create remote temporary file {remote}"))?;
     file.write_all(bytes)
         .await
         .with_context(|| format!("write remote temporary file {remote}"))?;
@@ -420,7 +417,7 @@ async fn remove_remote_file_if_present(sftp: &SftpSession, remote: &str) {
     }
 }
 
-async fn replace_remote_file(
+pub(super) async fn replace_remote_file(
     sftp: &SftpSession,
     remote: &str,
     temp: &str,
@@ -495,8 +492,24 @@ pub(super) async fn save_remote_text_file_limited(
     let suffix = Uuid::new_v4();
     let temp = format!("{}.tiny-shell-save-{suffix}.tmp", save.remote_path);
     let backup = format!("{}.tiny-shell-save-{suffix}.bak", save.remote_path);
+    // Strict agent writes must not expose a private original via a more
+    // permissive temporary file. Only clean up a file we actually opened.
+    let temporary = if strict {
+        use russh_sftp::protocol::OpenFlags;
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(0o600);
+        sftp.open_with_flags_and_attributes(
+            &temp,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+            attrs,
+        )
+        .await
+    } else {
+        sftp.create(&temp).await
+    }
+    .with_context(|| format!("create remote temporary file {temp}"))?;
     if let Err(error) =
-        write_remote_temp_file(sftp, &temp, &bytes, current.revision.permissions).await
+        write_remote_temp_file(sftp, temporary, &temp, &bytes, current.revision.permissions).await
     {
         remove_remote_file_if_present(sftp, &temp).await;
         return Err(error);

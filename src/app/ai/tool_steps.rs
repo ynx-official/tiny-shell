@@ -129,6 +129,16 @@ pub(super) fn project(conversation: &Conversation) -> Vec<ChatItem> {
                 .get_mut(&(index, call_id, name))
                 .and_then(std::collections::VecDeque::pop_front)
                 .or_else(|| {
+                    // Coalesced operations share one approval at the first
+                    // original tool call. All original results keep their IDs.
+                    if !tiny_shell_mcp::contracts::is_file_mutation(name) {
+                        return None;
+                    }
+                    exact
+                        .get_mut(&(index, call_id, "apply_file_changes"))
+                        .and_then(std::collections::VecDeque::pop_front)
+                })
+                .or_else(|| {
                     legacy
                         .get_mut(name)
                         .and_then(std::collections::VecDeque::pop_front)
@@ -153,7 +163,7 @@ pub(super) fn project(conversation: &Conversation) -> Vec<ChatItem> {
                     call: ordinal,
                 },
                 call_id: call_id.map(str::to_owned),
-                name: name.to_owned(),
+                name: activity.map_or(name, |a| a.name.as_str()).to_owned(),
                 arguments: call["function"]["arguments"].as_str().map(|args| {
                     serde_json::from_str(args).unwrap_or_else(|_| Value::String(args.into()))
                 }),
@@ -167,7 +177,40 @@ pub(super) fn project(conversation: &Conversation) -> Vec<ChatItem> {
     if let Some(group) = pending {
         items.push(ChatItem::Tools(group));
     }
+    for item in &mut items {
+        if let ChatItem::Tools(group) = item {
+            combine_plans(group, conversation);
+        }
+    }
     items
+}
+
+// Coalesce only after correlating the provider's original result IDs. This
+// keeps old transcripts and explicit single-call plans unchanged.
+fn combine_plans(group: &mut ToolGroup, conversation: &Conversation) {
+    if !group.steps.iter().any(|s| s.name == "apply_file_changes") {
+        return;
+    }
+    let mut steps = std::mem::take(&mut group.steps).into_iter();
+    while let Some(mut step) = steps.next() {
+        if step.name == "apply_file_changes"
+            && let Some(message) = conversation.messages.get(step.key.message)
+            && let Some(calls) = message.tool_calls.get(step.key.call..)
+            && let Some((count, args)) = crate::ai::group_file_calls(calls)
+            && steps.len() >= count - 1
+        {
+            step.arguments = Some(args);
+            let results = std::iter::once(step.result.take())
+                .chain(steps.by_ref().take(count - 1).map(|child| child.result))
+                .flatten()
+                .map(|s| serde_json::from_str::<Value>(&s).unwrap_or(Value::String(s)))
+                .collect::<Vec<_>>();
+            if !results.is_empty() {
+                step.result = Some(Value::Array(results).to_string());
+            }
+        }
+        group.steps.push(step);
+    }
 }
 
 impl ToolState {
@@ -227,14 +270,38 @@ impl ToolStep {
             "get_task" => "ai_step_get_task",
             "cancel_task" => "ai_step_cancel_task",
             "" => "ai_tool_result",
+            name if tiny_shell_mcp::contracts::is_file_mutation(name)
+                || tiny_shell_mcp::contracts::is_file_query(name) =>
+            {
+                crate::app::mcp::files::label(name)
+            }
             _ => return self.name.clone(),
         };
         rust_i18n::t!(key).to_string()
     }
     pub fn preview(&self) -> Option<String> {
+        if self.name == "apply_file_changes"
+            && let Some(changes) = self
+                .arguments
+                .as_ref()?
+                .get("changes")
+                .and_then(Value::as_array)
+        {
+            return Some(rust_i18n::t!("agent_plan_count", count = changes.len()).to_string());
+        }
         let value = match self.name.as_str() {
             "run_command" => self.arguments.as_ref().and_then(|a| a["command"].as_str()),
             "read_file" | "write_file" | "list_dir" | "list_directory" => {
+                self.arguments.as_ref().and_then(|a| a["path"].as_str())
+            }
+            "copy_path" | "move_path" => self.arguments.as_ref().and_then(|a| a["source"].as_str()),
+            "transfer_file" | "compare_files" => self
+                .arguments
+                .as_ref()
+                .and_then(|a| a["local_path"].as_str()),
+            name if tiny_shell_mcp::contracts::is_file_query(name)
+                || tiny_shell_mcp::contracts::is_file_mutation(name) =>
+            {
                 self.arguments.as_ref().and_then(|a| a["path"].as_str())
             }
             "open_session" | "close_session" => self.target.as_deref(),
@@ -272,6 +339,11 @@ fn result_state(name: &str, text: &str, fallback: ToolState) -> ToolState {
             fallback
         };
     };
+    if name == "apply_file_changes"
+        && let Some(state) = result["group"]["state"].as_str()
+    {
+        return task_state(state);
+    }
     // A task lookup/cancellation is itself successful even if the inspected task failed.
     if !matches!(name, "get_task" | "cancel_task")
         && let Some(state) = result["state"].as_str()
@@ -312,6 +384,64 @@ mod tests {
             tool_calls: Vec::new(),
         }
     }
+    #[test]
+    fn a_coalesced_plan_remains_one_review_and_keeps_its_group_outcome() {
+        let mut c = Conversation::new(None, &Settings::default());
+        let mut request = call(
+            "first",
+            "write_file",
+            json!({"path":"/a","mode":"create","content":"new"}),
+            "",
+        );
+        request
+            .tool_calls
+            .extend(call("second", "delete_file", json!({"path":"/b"}), "").tool_calls);
+        request
+            .tool_calls
+            .extend(call("third", "read_file", json!({"path":"/a"}), "").tool_calls);
+        c.messages.push(request);
+        c.activities.push(Activity {
+            name: "apply_file_changes".into(),
+            task_id: Some("plan-id".into()),
+            state: "awaiting_user".into(),
+            message_index: Some(0),
+            tool_call_id: Some("first".into()),
+        });
+        c.state = TurnState::RunningTool;
+        let items = project(&c);
+        let ChatItem::Tools(group) = &items[0] else {
+            panic!("missing plan")
+        };
+        assert_eq!(group.steps.len(), 2);
+        assert_eq!(group.steps[0].state, ToolState::AwaitingApproval);
+        assert_eq!(
+            group.steps[0].arguments.as_ref().unwrap()["changes"][1]["op"],
+            "delete_file"
+        );
+        assert_eq!(group.steps[1].name, "read_file");
+        c.activities[0].state = "failed".into();
+        c.state = TurnState::Idle;
+        c.messages.extend([
+            result("first",json!({"state":"succeeded","group":{"state":"failed","index":0}})),
+            result("second",json!({"state":"failed","error":"PARTIAL_EXECUTION","group":{"state":"failed","index":1}})),
+            result("third",json!({"content":"new"})),
+        ]);
+        let items = project(&c);
+        let ChatItem::Tools(group) = &items[0] else {
+            panic!("missing outcome")
+        };
+        assert_eq!(group.steps.len(), 2);
+        assert_eq!(group.steps[0].state, ToolState::Failed);
+        assert!(
+            group.steps[0]
+                .result
+                .as_ref()
+                .unwrap()
+                .contains("PARTIAL_EXECUTION")
+        );
+        assert_eq!(group.steps[1].state, ToolState::Succeeded);
+    }
+
     #[test]
     fn consecutive_calls_form_one_trace_before_the_final_answer() {
         let mut c = Conversation::new(None, &Settings::default());

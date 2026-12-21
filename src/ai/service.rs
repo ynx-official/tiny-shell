@@ -25,6 +25,8 @@ mod panel_snapshot;
 #[cfg(test)]
 mod permission_tests;
 mod permissions;
+pub(crate) use permissions::FileRecovery;
+pub(super) mod file_policy;
 #[cfg(test)]
 mod provider_settings_tests;
 mod runner;

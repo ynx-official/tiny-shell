@@ -362,6 +362,7 @@ fn worker(
 fn matches_filter(e: &Event, f: &Filter) -> bool {
     f.source.is_none_or(|s| e.context.source == s)
         && f.category.is_none_or(|c| e.category == c)
+        && (!f.file_changes_only || crate::contracts::is_file_mutation(&e.tool))
         && f.conversation_id
             .as_ref()
             .is_none_or(|id| e.context.conversation_id.as_ref() == Some(id))

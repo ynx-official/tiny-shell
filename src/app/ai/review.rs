@@ -23,7 +23,7 @@ pub(super) fn actions(conversation: &Conversation, owner: WeakEntity<TinyShell>)
         let review = mcp::service()?.engine.review(task).map_err(|e| e.code)?;
         if !scope
             .as_ref()
-            .is_some_and(|scope| scope.matches(task, &review))
+            .is_some_and(|scope| scope.matches(task, &review) || scope.file_details(task, &review))
         {
             return Err("TASK_NOT_PENDING".into());
         }
@@ -36,7 +36,9 @@ pub(super) fn actions(conversation: &Conversation, owner: WeakEntity<TinyShell>)
               _: &mut gpui::Window,
               _: &mut gpui::App| {
             let current = reload(&displayed.id)?;
-            if !same_operation(displayed, &current) {
+            if current.state != tiny_shell_mcp::tasks::State::AwaitingUser
+                || !same_operation(displayed, &current)
+            {
                 return Err("APPROVAL_CHANGED".into());
             }
             // Credential completion is separate; never approve an unseen file write.
@@ -44,7 +46,7 @@ pub(super) fn actions(conversation: &Conversation, owner: WeakEntity<TinyShell>)
                 && (current.error.is_some()
                     || !match &current.call {
                         Call::RunCommand(_) => true,
-                        Call::WriteFile(_) => current.preview["old_content"].is_string(),
+                        call if call.file_mutation() => mcp::files::ready(&current),
                         _ => false,
                     })
             {
@@ -59,6 +61,7 @@ pub(super) fn actions(conversation: &Conversation, owner: WeakEntity<TinyShell>)
         },
     );
     let reload = load.clone();
+    let backup_owner = owner.clone();
     let authenticate = Rc::new(
         move |displayed: &tiny_shell_mcp::engine::Review,
               window: &mut gpui::Window,
@@ -96,6 +99,11 @@ pub(super) fn actions(conversation: &Conversation, owner: WeakEntity<TinyShell>)
         },
     );
     ReviewActions {
+        backups: Rc::new(move |task, window, cx| {
+            if let Some(owner) = backup_owner.upgrade() {
+                owner.update(cx, |owner, cx| owner.show_file_backups(task, window, cx));
+            }
+        }),
         load,
         decide,
         authenticate,

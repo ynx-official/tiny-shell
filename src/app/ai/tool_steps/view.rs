@@ -139,6 +139,16 @@ impl Render for ToolGroupView {
             for (ordinal, step) in self.group.steps.iter().enumerate() {
                 let key = step.key;
                 let expanded = self.expanded.contains(&key);
+                let progress = if step.state == ToolState::Running
+                    && tiny_shell_mcp::contracts::is_file_mutation(&step.name)
+                {
+                    step.task_id
+                        .as_ref()
+                        .and_then(|id| (self.review.load)(id).ok())
+                        .and_then(|r| crate::app::mcp::files::progress(&r))
+                } else {
+                    None
+                };
                 let preview = step.preview();
                 let mut row = v_flex()
                     .w_full()
@@ -190,6 +200,11 @@ impl Render for ToolGroupView {
                                                             ),
                                                     ),
                                             )
+                                            .when_some(progress, |row, text| {
+                                                row.child(
+                                                    div().text_xs().whitespace_normal().child(text),
+                                                )
+                                            })
                                             .when_some(preview, |row, text| {
                                                 row.child(
                                                     div()
@@ -256,6 +271,55 @@ impl Render for ToolGroupView {
                             .text_color(cx.theme().muted_foreground)
                             .child(step.name.clone()),
                     );
+                    if tiny_shell_mcp::contracts::is_file_mutation(&step.name)
+                        && matches!(
+                            step.state,
+                            ToolState::Succeeded | ToolState::Failed | ToolState::Unknown
+                        )
+                        && let Some(task) = step.task_id.clone()
+                    {
+                        if let Ok(review) = (self.review.load)(&task)
+                            && review.state.terminal()
+                        {
+                            if let Some(index) = review.preview["change_index"].as_u64() {
+                                detail = detail.child(
+                                    div()
+                                        .text_xs()
+                                        .whitespace_normal()
+                                        .text_color(cx.theme().danger)
+                                        .child(
+                                            t!("agent_plan_failed_at", index = index + 1)
+                                                .to_string(),
+                                        ),
+                                );
+                            }
+                            if let Some(plan) =
+                                crate::app::mcp::file_plan::render(&review, window, cx)
+                            {
+                                detail = detail.child(plan);
+                            } else if let Some(blocks) = crate::app::mcp::files::blocks(&review) {
+                                for (id, label, value) in blocks
+                                    .into_iter()
+                                    .filter(|(id, _, _)| matches!(*id, "path" | "diff"))
+                                {
+                                    detail = detail.child(raw_block(
+                                        format!("ai-finished-{id}-{task}"),
+                                        t!(label).to_string(),
+                                        value,
+                                        cx,
+                                    ));
+                                }
+                            }
+                        }
+                        let backups = self.review.backups.clone();
+                        detail = detail.child(
+                            Button::new(format!("ai-backups-{task}"))
+                                .small()
+                                .outline()
+                                .label(t!("agent_backups").to_string())
+                                .on_click(move |_, window, cx| backups(&task, window, cx)),
+                        );
+                    }
                     if let Some(arguments) = &step.arguments {
                         detail = detail.child(raw_block(
                             format!("ai-args-{}-{}", key.message, key.call),
@@ -265,6 +329,19 @@ impl Render for ToolGroupView {
                         ));
                     }
                     if let Some(result) = &step.result {
+                        if matches!(
+                            step.state,
+                            ToolState::Failed | ToolState::Unknown | ToolState::Skipped
+                        ) && let Some(key) = file_error_key(result)
+                        {
+                            detail = detail.child(
+                                div()
+                                    .text_xs()
+                                    .whitespace_normal()
+                                    .text_color(cx.theme().warning)
+                                    .child(t!(key).to_string()),
+                            );
+                        }
                         detail = detail.child(raw_block(
                             format!("ai-output-{}-{}", key.message, key.call),
                             t!("ai_tool_result").to_string(),
@@ -318,6 +395,20 @@ fn state_icon(state: ToolState, cx: &App) -> gpui::AnyElement {
     .text_color(state_color(state, cx))
     .into_any_element()
 }
+fn file_error_key(text: &str) -> Option<&'static str> {
+    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    let values = value
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(&value));
+    values.iter().find_map(|value| {
+        let error = &value["error"];
+        let code = error["code"].as_str().or_else(|| error.as_str())?;
+        let key = crate::app::mcp::files::error_key(code);
+        (key != "mcp_error_generic").then_some(key)
+    })
+}
+
 fn pretty(text: &str) -> String {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()
@@ -371,7 +462,7 @@ pub(super) fn raw_block(id: String, title: String, text: String, cx: &App) -> gp
                 .max_h(px(220.))
                 .w_full()
                 .min_w_0()
-                .overflow_y_scroll()
+                .overflow_scroll()
                 .child(TextView::markdown(id, literal(&text)).selectable(true)),
         )
 }
@@ -383,8 +474,22 @@ mod tests {
     use gpui_component::Root;
     use std::rc::Rc;
 
+    #[test]
+    fn file_errors_are_explained_for_commands_and_mixed_results() {
+        assert_eq!(
+            file_error_key(r#"{"error":"AI_USE_FILE_TOOLS"}"#),
+            Some("agent_use_file_tools")
+        );
+        assert_eq!(
+            file_error_key(r#"[{"state":"succeeded"},{"error":{"code":"WORKSPACE_CHANGED"}}]"#),
+            Some("agent_workspace_changed")
+        );
+        assert_eq!(file_error_key(r#"{"content":"FILE_CONFLICT"}"#), None);
+    }
+
     fn unavailable_reviews() -> ReviewActions {
         ReviewActions {
+            backups: Rc::new(|_, _, _| {}),
             load: Rc::new(|_| Err("TASK_NOT_FOUND".into())),
             decide: Rc::new(|_, _, _, _| panic!("expanding a trace must not submit a decision")),
             authenticate: Rc::new(|_, _, _| panic!("review must stay inside the conversation")),

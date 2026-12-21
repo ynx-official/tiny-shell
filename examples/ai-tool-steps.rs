@@ -28,7 +28,22 @@ mod model;
 mod usage;
 use model::Conversation;
 use usage::{ModelRequest, TurnRecord};
+#[path = "../src/app/mcp/file_plan.rs"]
+pub(crate) mod file_plan;
+#[path = "../src/app/mcp/files.rs"]
+#[allow(dead_code)]
+pub(crate) mod file_presentation;
+mod app {
+    pub(crate) mod mcp {
+        pub(crate) use crate::file_plan;
+        pub(crate) use crate::file_presentation as files;
+    }
+}
+#[allow(dead_code)]
+#[path = "../src/ai/service/file_policy.rs"]
+mod file_policy;
 mod ai {
+    pub(crate) use super::file_policy::group as group_file_calls;
     pub(crate) use super::model::*;
 }
 // The standalone preview uses Tools; full transcript messages are rendered by AiPanel.
@@ -101,6 +116,7 @@ impl Preview {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let owner = cx.entity().downgrade();
         let review = tool_steps::review::ReviewActions {
+            backups: Rc::new(|_, _, _| {}),
             load: Rc::new(|id| {
                 Ok(tiny_shell_mcp::engine::Review {
                     id: id.into(),

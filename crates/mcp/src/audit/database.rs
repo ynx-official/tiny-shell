@@ -236,7 +236,7 @@ impl Database {
         let hash = |s: Option<&String>| s.map(|s| hex::encode(Sha256::digest(s.as_bytes())));
         let source = filter.source.map(enum_name).transpose()?;
         let category = filter.category.map(enum_name).transpose()?;
-        let mut statement = self.conn.prepare("WITH RECURSIVE related(op) AS (SELECT ?3 UNION SELECT e.op FROM events e JOIN related r ON e.parent=r.op) SELECT e.seq,e.id,e.payload FROM events e WHERE (?1 IS NULL OR e.source=?1) AND (?2 IS NULL OR e.conversation=?2) AND (?3 IS NULL OR e.op IN (SELECT op FROM related)) AND (?4 IS NULL OR e.target=?4) AND (?5 IS NULL OR e.category=?5) AND (?6 IS NULL OR e.state=?6) AND (?7 IS NULL OR e.at>=?7) AND (?8 IS NULL OR e.at<=?8) AND (?9 IS NULL OR e.seq<?9) AND (?10=1 OR (e.folded=0 AND e.seq=(SELECT t.seq FROM events t WHERE t.op=e.op ORDER BY t.priority DESC,t.seq DESC LIMIT 1))) AND (?11 IS NULL OR e.client=?11) AND (?12=0 OR e.model_record=1) ORDER BY e.seq DESC LIMIT 1000")?;
+        let mut statement = self.conn.prepare("WITH RECURSIVE related(op) AS (SELECT ?3 UNION SELECT e.op FROM events e JOIN related r ON e.parent=r.op) SELECT e.seq,e.id,e.payload FROM events e WHERE (?1 IS NULL OR e.source=?1) AND (?2 IS NULL OR e.conversation=?2) AND (?3 IS NULL OR e.op IN (SELECT op FROM related)) AND (?4 IS NULL OR e.target=?4) AND (?5 IS NULL OR e.category=?5) AND (?6 IS NULL OR e.state=?6) AND (?7 IS NULL OR e.at>=?7) AND (?8 IS NULL OR e.at<=?8) AND (?9 IS NULL OR e.seq<?9) AND (?10=1 OR (e.folded=0 AND e.seq=(SELECT t.seq FROM events t WHERE t.op=e.op ORDER BY t.priority DESC,t.seq DESC LIMIT 1))) AND (?11 IS NULL OR e.client=?11) AND (?12=0 OR e.model_record=1) AND (?13=0 OR e.category IN ('create','delete','update')) ORDER BY e.seq DESC LIMIT 1000")?;
         let rows = statement.query_map(
             params![
                 source,
@@ -250,7 +250,8 @@ impl Database {
                 filter.before_sequence,
                 filter.operation_id.is_some() || filter.approvals_only,
                 hash(filter.client_id.as_ref()),
-                filter.model_requests_only
+                filter.model_requests_only,
+                filter.file_changes_only
             ],
             |r| {
                 Ok((
@@ -372,7 +373,9 @@ impl Database {
                 {
                     continue;
                 }
-                let state = if matches!(previous.tool.as_str(), "run_command" | "write_file") {
+                let state = if previous.tool == "run_command"
+                    || crate::contracts::is_file_mutation(&previous.tool)
+                {
                     "outcome_unknown"
                 } else {
                     "interrupted"
@@ -782,6 +785,41 @@ mod tests {
             })
             .unwrap();
         assert_eq!(timeline.events.len(), 4);
+    }
+    #[test]
+    fn file_changes_exclude_reads_and_commands_from_both_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(dir.path(), Some([23; 32])).unwrap();
+        for (source, name) in [
+            (Source::Ai, "append_file"),
+            (Source::External, "delete_directory"),
+            (Source::Ai, "read_file"),
+            (Source::Ai, "run_command"),
+            (Source::External, "restore_files"),
+        ] {
+            db.append(&mut Event::new(
+                Context::new(source),
+                "execution_result",
+                name,
+                "succeeded",
+                json!({}),
+            ))
+            .unwrap();
+        }
+        let page = db
+            .page(&Filter {
+                file_changes_only: true,
+                limit: 20,
+                ..Filter::default()
+            })
+            .unwrap();
+        assert_eq!(
+            page.events
+                .iter()
+                .map(|e| e.tool.as_str())
+                .collect::<Vec<_>>(),
+            ["restore_files", "delete_directory", "append_file"]
+        );
     }
     #[test]
     fn startup_records_unknown_outcome_once_and_authenticated_payload_detects_corruption() {

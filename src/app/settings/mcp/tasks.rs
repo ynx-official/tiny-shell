@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -18,7 +18,7 @@ impl McpPanel {
     pub(super) fn render_tasks(
         &self,
         snapshot: &Snapshot,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let mut content = v_flex().w_full().min_w_0().gap_3();
@@ -60,7 +60,7 @@ impl McpPanel {
                 .overflow_y_scroll()
                 .gap_2();
             for review in tasks {
-                list = list.child(self.task_row(review, snapshot, cx));
+                list = list.child(self.task_row(review, snapshot, window, cx));
             }
             content = content.child(heading(t!(key).to_string())).child(list);
         }
@@ -173,7 +173,13 @@ impl McpPanel {
         content.into_any_element()
     }
 
-    fn task_row(&self, review: &Review, snapshot: &Snapshot, cx: &mut Context<Self>) -> gpui::Div {
+    fn task_row(
+        &self,
+        review: &Review,
+        snapshot: &Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let awaiting = review.state == State::AwaitingUser;
         let expanded = awaiting || self.expanded_tasks.contains(&review.id);
         let client = snapshot
@@ -242,6 +248,24 @@ impl McpPanel {
                         })),
                 )
             });
+        if review.call.file_mutation()
+            && review.state.terminal()
+            && (matches!(review.state, State::Succeeded | State::OutcomeUnknown)
+                || review.preview["completed"].as_u64().is_some_and(|n| n > 0))
+        {
+            let task = review.id.clone();
+            row = row.child(
+                Button::new(format!("task-backups-{task}"))
+                    .small()
+                    .outline()
+                    .label(t!("agent_backups").to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.backups.focus(task.clone());
+                        this.tab = 4;
+                        cx.notify();
+                    })),
+            );
+        }
         if let Some(error) = &review.error {
             row = row.child(
                 div()
@@ -250,6 +274,33 @@ impl McpPanel {
                     .child(format!("{} ({})", t!(error_key(&error.code)), error.code)),
             );
         }
+        if let Some(path) = review.preview["stopped_at"].as_str() {
+            row = row.child(hint(t!("agent_stopped", path = path).to_string(), cx));
+        }
+        if let Some(index) = review.preview["change_index"].as_u64() {
+            row = row.child(hint(
+                t!("agent_plan_failed_at", index = index + 1).to_string(),
+                cx,
+            ));
+        }
+        if let (Some(required), Some(available)) = (
+            review.preview["required_bytes"].as_u64(),
+            review.preview["available_bytes"].as_u64(),
+        ) {
+            row = row.child(hint(
+                t!(
+                    "agent_storage_needed",
+                    required = required,
+                    available = available
+                )
+                .to_string(),
+                cx,
+            ));
+        }
+        if let Some(status) = mcp::files::progress(review) {
+            row = row.child(hint(status, cx));
+        }
+        let mut ready = !review.call.file_mutation();
         if expanded {
             row = row.child(hint(
                 format!(
@@ -286,23 +337,49 @@ impl McpPanel {
                         cx,
                     ));
                 }
-                Call::WriteFile(file) => {
-                    row = row
-                        .child(hint(file.path.clone(), cx))
-                        .child(heading(t!("mcp_old_content").to_string()))
-                        .child(code_block(
-                            format!("mcp-old-{}", review.id),
-                            review.preview["old_content"].as_str().unwrap_or(""),
-                            160.,
-                            cx,
-                        ))
-                        .child(heading(t!("mcp_new_content").to_string()))
-                        .child(code_block(
-                            format!("mcp-new-{}", review.id),
-                            &file.content,
-                            160.,
-                            cx,
-                        ));
+                Call::ApplyFileChanges(_) => {
+                    if let Some(panel) = mcp::file_plan::render(review, window, cx) {
+                        ready = true;
+                        row = row.child(panel);
+                        if awaiting {
+                            row = row.child(hint(t!("agent_plan_notice").to_string(), cx));
+                        }
+                    } else if awaiting {
+                        row = row.child(hint(t!("agent_preview_missing").to_string(), cx));
+                    }
+                }
+                call if call.file_mutation() => {
+                    if let Some(blocks) = mcp::files::blocks(review) {
+                        ready = true;
+                        for (id, key, value) in blocks {
+                            let copy = value.clone();
+                            row = row
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(heading(t!(key).to_string()))
+                                        .child(
+                                            Button::new(format!("mcp-copy-{id}-{}", review.id))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Copy)
+                                                .tooltip(t!("ai_copy").to_string())
+                                                .on_click(move |_, window, cx| {
+                                                    Feedback::copy(window, cx, copy.clone());
+                                                }),
+                                        ),
+                                )
+                                .child(code_block(
+                                    format!("mcp-{id}-{}", review.id),
+                                    &value,
+                                    180.,
+                                    cx,
+                                ));
+                        }
+                    } else if awaiting {
+                        row = row.child(hint(t!("agent_preview_missing").to_string(), cx));
+                    }
                 }
                 _ => {}
             }
@@ -323,15 +400,34 @@ impl McpPanel {
                 }));
             } else {
                 let approve_id = id.clone();
+                let file_change = review.call.file_mutation();
+                let group = matches!(review.call, Call::ApplyFileChanges(_));
                 row = row.child(
                     h_flex()
                         .gap_2()
                         .child(
                             Button::new(format!("mcp-approve-{id}"))
                                 .small()
-                                .label(t!("mcp_approve").to_string())
+                                .disabled(!ready)
+                                .label(
+                                    t!(if group {
+                                        "agent_approve_plan"
+                                    } else {
+                                        "mcp_approve"
+                                    })
+                                    .to_string(),
+                                )
                                 .on_click(move |_, window, cx| {
                                     let id = approve_id.clone();
+                                    if file_change {
+                                        let result = mcp::service().and_then(|service| {
+                                            let _enter = service.runtime.enter();
+                                            service.engine.approve(&id, true).map_err(|e| e.code)
+                                        });
+                                        report(result, "mcp_approval_sent", window, cx);
+                                        cx.refresh_windows();
+                                        return;
+                                    }
                                     ConfirmationDialog::new(
                                         t!("mcp_approve").to_string(),
                                         t!("mcp_approve_confirm").to_string(),
@@ -395,18 +491,7 @@ fn state_key(state: State) -> &'static str {
     }
 }
 fn call_name(call: &Call) -> &'static str {
-    match call {
-        Call::GetStatus(_) => "get_status",
-        Call::ListConnections(_) => "list_connections",
-        Call::OpenSession(_) => "open_session",
-        Call::CloseSession(_) => "close_session",
-        Call::RunCommand(_) => "run_command",
-        Call::GetTask(_) => "get_task",
-        Call::CancelTask(_) => "cancel_task",
-        Call::ListDirectory(_) => "list_directory",
-        Call::ReadFile(_) => "read_file",
-        Call::WriteFile(_) => "write_file",
-    }
+    call.name()
 }
 fn operation_name(name: &str) -> &'static str {
     match name {
@@ -417,7 +502,7 @@ fn operation_name(name: &str) -> &'static str {
         "read_file" => "mcp_operation_read",
         "list_directory" => "mcp_operation_directory",
         "cancel_task" => "mcp_operation_cancel",
-        _ => "mcp_operation_other",
+        _ => mcp::files::label(name),
     }
 }
 fn error_key(code: &str) -> &'static str {
@@ -429,6 +514,6 @@ fn error_key(code: &str) -> &'static str {
         "CLIENT_REVOKED" => "mcp_error_revoked",
         "OUTCOME_UNKNOWN" => "mcp_error_unknown",
         "AUDIT_UNAVAILABLE" => "audit_mutation_blocked",
-        _ => "mcp_error_generic",
+        _ => mcp::files::error_key(code),
     }
 }

@@ -521,7 +521,29 @@ async fn streaming_agent_uses_global_ai_approval_and_encrypted_history() -> Resu
             let names = request["tools"]
                 .as_array()
                 .ok_or_else(|| anyhow!("tools missing"))?;
-            ensure!(names.len() == 4, "only operation tools should be exposed");
+            ensure!(names.len() == 22, "only operation tools should be exposed");
+            for tool in [
+                "search_content",
+                "read_file",
+                "edit_file",
+                "delete_directory",
+                "move_path",
+                "apply_file_changes",
+                "read_file_chunk",
+                "compare_files",
+                "transfer_file",
+            ] {
+                ensure!(
+                    names.iter().any(|t| t["function"]["name"] == tool),
+                    "missing {tool}"
+                );
+            }
+            ensure!(
+                !names
+                    .iter()
+                    .any(|t| t["function"]["name"] == "restore_files"),
+                "recovery is desktop-only"
+            );
             ensure!(
                 names
                     .iter()

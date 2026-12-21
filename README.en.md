@@ -118,6 +118,12 @@ After an SSH connection is established, the built-in SFTP manager can handle rem
 
 The sparkle button next to clean mode opens a native chat dock; Back opens local history. Configure an OpenAI-compatible Provider, base URL, key and models in Settings → AI. Discovered models support search and a bounded scrolling picker. Enable global SSH access and choose its mode in MCP / CLI → Built-in AI. Only external MCP requires machine grants. The first message fixes the conversation target.
 
+Built-in AI and external MCP can manage files and directories on authorized SSH hosts and read large logs in chunks. In controlled mode, review diffs, transfer directions and deletions together, then approve or reject the whole plan. Full access runs authorized plans automatically. Execution stops at the first failure. Check the completed steps before undoing them.
+
+Open **Settings → MCP / CLI → File changes & backups** to view the shared local workspace. It defaults to a dedicated `aiData` folder. Choose and confirm another folder once to change it. Both entry points keep their own permission modes for reading, generating, uploading, downloading and comparing files. File contents may reach the selected model or an authorized client. Use a dedicated folder.
+
+Before replacements and deletions, originals are stored locally in **plaintext** for up to 7 days by default, with a 20 MB per-file limit and 500 MB total. Storage pressure can expire older backups early. Backups are separate from the workspace and excluded from configuration sync. Shell commands have no automatic backup or undo. See [file operations and backups](docs/01-requirements/agent-remote-files.md) and [manual checks](docs/04-quality/agent-remote-files.md).
+
 Keys are encrypted locally and in the cloud with the cloud sync privacy password. A remembered password unlocks them automatically; without one, new keys remain in memory for the current session. Chat history and operation audits use separate local encryption. AI models, budgets, notifications, and MCP permissions participate in sync; pairing tokens, history, and running tasks stay on each device. See [AI design and validation](docs/02-design/ai-conversations.md) and [AI/MCP sync](docs/sync/ai-mcp-sync.md).
 
 ### Configuration Sync and Migration

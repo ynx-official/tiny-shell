@@ -52,6 +52,15 @@ impl Remote for RemoteFixture {
                     )
                 }
             }
+            Call::ApplyFileChanges(plan) => {
+                self.sessions.lock().unwrap().push(session.into());
+                let ops = plan.operations()?;
+                let items = ops
+                    .iter()
+                    .map(|op| json!({"state":"succeeded","op":op.name(),"completed":1,"total":1}))
+                    .collect::<Vec<_>>();
+                Ok(json!({"completed":ops.len(),"total":ops.len(),"changes":items}))
+            }
             Call::RunCommand(_) => {
                 self.sessions.lock().unwrap().push(session.into());
                 self.commands.fetch_add(1, Ordering::SeqCst);
@@ -228,6 +237,33 @@ fn outputs(snapshot: &Snapshot) -> Vec<Value> {
         .filter(|m| m.role == "tool")
         .map(|m| serde_json::from_str(&m.content).unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn adjacent_writes_share_one_engine_task_but_return_each_original_tool_id() -> Result<()> {
+    let (snapshot,remote,bodies)=batch(vec![
+        tool(0,"write_local_file",json!({"path":"site.html","mode":"create","content":"page"})),
+        tool(1,"transfer_file",json!({"direction":"upload","local_path":"site.html","remote_path":"/tmp/site.html","mode":"create"})),
+        tool(2,"read_file",json!({"path":"/tmp/site.html"})),
+    ],Outcome::Success,1).await?;
+    assert_eq!(remote.sessions.lock().unwrap().len(), 2);
+    let results = outputs(&snapshot);
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["result"]["op"], "write_local_file");
+    assert_eq!(results[1]["result"]["op"], "transfer_file");
+    assert_eq!(results[2]["content"], "fixture text");
+    let calls = &snapshot.conversations[0].activities;
+    assert_eq!(calls[0].name, "apply_file_changes");
+    assert!(calls[0].task_id.is_some());
+    let ids = bodies[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["role"] == "tool")
+        .filter_map(|v| v["tool_call_id"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["call-0", "call-1", "call-2"]);
+    Ok(())
 }
 
 #[tokio::test]

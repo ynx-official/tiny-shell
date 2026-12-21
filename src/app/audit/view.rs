@@ -388,13 +388,26 @@ impl AuditPanel {
                             .small()
                             .outline()
                             .disabled(self.loading)
-                            .label(
+                            .label(if self.filter.file_changes_only {
+                                t!("agent_filter").to_string()
+                            } else {
                                 self.filter
                                     .category
                                     .map(category)
-                                    .unwrap_or_else(|| t!("audit_category_all").to_string()),
-                            )
+                                    .unwrap_or_else(|| t!("audit_category_all").to_string())
+                            })
                             .dropdown_menu(move |mut menu, window, _| {
+                                menu = menu.item(
+                                    PopupMenuItem::new(t!("agent_filter").to_string()).on_click(
+                                        window.listener_for(&panel, |this, _, _, cx| {
+                                            this.filter.file_changes_only = true;
+                                            this.filter.category = None;
+                                            this.filter.before_sequence = None;
+                                            this.selection = None;
+                                            this.load(cx);
+                                        }),
+                                    ),
+                                );
                                 for cat in [
                                     None,
                                     Some(Category::Create),
@@ -411,6 +424,7 @@ impl AuditPanel {
                                         ))
                                         .on_click(
                                             window.listener_for(&panel, move |this, _, _, cx| {
+                                                this.filter.file_changes_only = false;
                                                 this.filter.category = cat;
                                                 this.filter.before_sequence = None;
                                                 this.selection = None;

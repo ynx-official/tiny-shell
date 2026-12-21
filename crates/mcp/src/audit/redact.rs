@@ -94,7 +94,18 @@ pub(super) fn event(event: &mut super::Event, custom: &[Regex]) {
         .as_str()
         .or_else(|| event.details["call"]["arguments"]["path"].as_str())
         .or_else(|| event.details["call"]["path"].as_str());
-    if path.is_some_and(sensitive_path) {
+    if path.is_some_and(sensitive_path)
+        || matches!(
+            event.tool.as_str(),
+            "search_content"
+                | "apply_file_changes"
+                | "compare_files"
+                | "transfer_file"
+                | "read_file_chunk"
+                | "read_local_file"
+                | "write_local_file"
+        )
+    {
         fn hide(value: &mut Value) {
             match value {
                 Value::Object(map) => {
@@ -108,6 +119,9 @@ pub(super) fn event(event: &mut super::Event, custom: &[Regex]) {
                                 | "diff"
                                 | "before"
                                 | "after"
+                                | "old_text"
+                                | "new_text"
+                                | "query"
                                 | "old_content"
                                 | "new_content"
                                 | "bytes"
@@ -180,6 +194,41 @@ mod tests {
         assert!(!output.contains("business-credential"));
         assert!(!output.contains("original-credential"));
         assert!(output.contains(".aws/credentials"));
+    }
+    #[test]
+    fn file_edits_and_search_matches_do_not_leave_credential_text() {
+        for (tool, details) in [
+            (
+                "apply_file_changes",
+                json!({"arguments":{"changes":[{"op":"write_local_file","path":".env","content":"synthetic-secret"}]},"preview":{"changes":[{"diff":"synthetic-preview"}]}}),
+            ),
+            (
+                "compare_files",
+                json!({"arguments":{"local_path":".env","remote_path":"/tmp/remote"},"result":{"diff":"synthetic-diff"}}),
+            ),
+            (
+                "read_file_chunk",
+                json!({"arguments":{"path":"/tmp/.env"},"result":{"content":"synthetic-chunk"}}),
+            ),
+            (
+                "edit_file",
+                json!({"arguments":{"path":"/.env","old_text":"synthetic-original","new_text":"synthetic-next"}}),
+            ),
+            (
+                "search_content",
+                json!({"arguments":{"path":"/","query":"synthetic-value"},"result":{"entries":[{"path":"/.env","text":"synthetic-value"}]}}),
+            ),
+        ] {
+            let mut record = super::super::Event::new(
+                super::super::Context::new(super::super::Source::Ai),
+                "tool_completed",
+                tool,
+                "succeeded",
+                details,
+            );
+            event(&mut record, &[]);
+            assert!(!record.details.to_string().contains("synthetic-"));
+        }
     }
     #[test]
     fn secrets_are_removed_from_both_structured_and_embedded_output() {

@@ -89,11 +89,26 @@ pub enum Category {
 }
 pub fn category(tool: &str, args: &Value) -> Category {
     match tool {
-        "write_file" if args["mode"] == "create" => Category::Create,
-        "write_file" => Category::Update,
-        "read_file" | "list_directory" | "list_connections" | "get_status" | "get_task" => {
-            Category::Read
+        "write_file" | "write_local_file" | "transfer_file" if args["mode"] == "create" => {
+            Category::Create
         }
+        "write_file" | "edit_file" | "append_file" | "move_path" | "restore_files"
+        | "apply_file_changes" | "write_local_file" | "transfer_file" => Category::Update,
+        "delete_file" | "delete_directory" => Category::Delete,
+        "create_directory" | "copy_path" => Category::Create,
+        "directory_tree"
+        | "file_info"
+        | "search_files"
+        | "search_content"
+        | "read_file"
+        | "read_file_chunk"
+        | "read_local_file"
+        | "compare_files"
+        | "list_local_directory"
+        | "list_directory"
+        | "list_connections"
+        | "get_status"
+        | "get_task" => Category::Read,
         "open_session" | "close_session" | "cancel_task" | "budget" => Category::Control,
         "run_command" => Category::Command,
         "model" => Category::Model,
@@ -323,6 +338,7 @@ pub struct Filter {
     pub target_id: Option<String>,
     pub client_id: Option<String>,
     pub category: Option<Category>,
+    pub file_changes_only: bool,
     pub state: Option<String>,
     pub since_ms: Option<i64>,
     pub until_ms: Option<i64>,
@@ -413,6 +429,21 @@ mod tests {
             category("run_command", &json!({"command":"echo read; rm /a"})),
             Category::Command
         );
+        for name in [
+            "copy_path",
+            "create_directory",
+            "move_path",
+            "delete_file",
+            "delete_directory",
+            "edit_file",
+            "append_file",
+            "restore_files",
+        ] {
+            assert!(matches!(
+                category(name, &json!({})),
+                Category::Create | Category::Delete | Category::Update
+            ));
+        }
         assert_eq!(
             category("write_file", &json!({"mode":"create"})),
             Category::Create

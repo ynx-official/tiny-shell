@@ -208,6 +208,7 @@ impl AuditPanel {
         if self.tab == Tab::Usage {
             filter.source = Some(Source::Ai);
             filter.category = Some(tiny_shell_mcp::audit::Category::Model);
+            filter.file_changes_only = false;
             filter.model_requests_only = true;
         }
         let conversation = filter.conversation_id.clone();

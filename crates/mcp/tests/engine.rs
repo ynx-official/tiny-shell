@@ -17,11 +17,23 @@ use tokio::sync::watch;
 struct Fake {
     target: Target,
     executions: AtomicUsize,
+    file_changes: AtomicUsize,
 }
 #[async_trait]
 impl Remote for Fake {
     async fn targets(&self) -> Result<Vec<Target>> {
         Ok(vec![self.target.clone()])
+    }
+    async fn prepare(&self, _target: &Target, _session: &str, call: &Call) -> Result<Value> {
+        match call {
+            Call::WriteLocalFile(p) => Ok(json!({"paths":[p.path]})),
+            Call::ApplyFileChanges(p) => {
+                Ok(json!({"count":p.changes.len(),"paths":["/one","/two"]}))
+            }
+            Call::MovePath(p) => Ok(json!({"paths":[p.source],"destination":p.destination})),
+            Call::DeleteDirectory(p) => Ok(json!({"paths":[p.path]})),
+            _ => Ok(json!({})),
+        }
     }
     async fn execute(
         &self,
@@ -32,6 +44,10 @@ impl Remote for Fake {
     ) -> Result<Value> {
         if matches!(call, Call::OpenSession(_)) {
             return Ok(json!({"session_id":session}));
+        }
+        if call.file_mutation() {
+            self.file_changes.fetch_add(1, Ordering::SeqCst);
+            return Ok(json!({"completed":1,"total":1}));
         }
         if matches!(call, Call::RunCommand(_)) {
             self.executions.fetch_add(1, Ordering::SeqCst);
@@ -80,6 +96,7 @@ async fn controlled_approval_deduplication_and_client_isolation() -> anyhow::Res
     let remote = Arc::new(Fake {
         target: target.clone(),
         executions: AtomicUsize::new(0),
+        file_changes: AtomicUsize::new(0),
     });
     let engine = fixture_engine(store, remote.clone())?;
     let mut policy = engine.policy().map_err(error)?;
@@ -104,6 +121,104 @@ async fn controlled_approval_deduplication_and_client_isolation() -> anyhow::Res
     let session = task["result"]["session_id"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing session"))?;
+    let query = parse(
+        "search_content",
+        json!({"path":"/test","query":"limit","session_id":session,"request_id":uuid::Uuid::new_v4().to_string()}),
+    )?;
+    let query_ticket = handler.call(&a.id, query).await.map_err(error)?;
+    wait(
+        &engine,
+        query_ticket["task_id"].as_str().unwrap(),
+        State::Succeeded,
+    )
+    .await?;
+    let delete = parse(
+        "delete_directory",
+        json!({"path":"/test","recursive":true,"session_id":session,"request_id":uuid::Uuid::new_v4().to_string()}),
+    )?;
+    let delete_ticket = handler.call(&a.id, delete).await.map_err(error)?;
+    let delete_id = delete_ticket["task_id"].as_str().unwrap();
+    wait(&engine, delete_id, State::AwaitingUser).await?;
+    assert!(
+        engine
+            .pending_task_ids()
+            .map_err(error)?
+            .contains(delete_id)
+    );
+    engine.approve(delete_id, false).map_err(error)?;
+    assert!(
+        !engine
+            .pending_task_ids()
+            .map_err(error)?
+            .contains(delete_id)
+    );
+    assert!(engine.approve(delete_id, true).is_err());
+    assert!(engine.changed_directories(0).map_err(error)?.is_empty());
+    let stamp = engine.stamp();
+    let move_id = uuid::Uuid::new_v4().to_string();
+    let rename = parse(
+        "move_path",
+        json!({"session_id":session,"request_id":move_id,"source":"/a/file","destination":"/b/file"}),
+    )?;
+    let (first, second) = tokio::join!(
+        handler.call(&a.id, rename.clone()),
+        handler.call(&a.id, rename)
+    );
+    let first = first.map_err(error)?;
+    assert_eq!(first, second.map_err(error)?);
+    let move_task = first["task_id"].as_str().unwrap();
+    wait(&engine, move_task, State::AwaitingUser).await?;
+    assert_eq!(remote.file_changes.load(Ordering::SeqCst), 0);
+    assert!(engine.changed_directories(stamp).map_err(error)?.is_empty());
+    engine.approve(move_task, true).map_err(error)?;
+    wait(&engine, move_task, State::Succeeded).await?;
+    assert_eq!(remote.file_changes.load(Ordering::SeqCst), 1);
+    let changed = engine.changed_directories(stamp).map_err(error)?;
+    assert_eq!(changed.len(), 1);
+    assert_eq!(
+        changed[&target.id],
+        std::collections::HashSet::from(["/a".to_string(), "/b".to_string()])
+    );
+    let batch = parse(
+        "apply_file_changes",
+        json!({"session_id":session,
+            "request_id":uuid::Uuid::new_v4().to_string(),
+            "changes":[{"op":"delete_file","path":"/one"},{"op":"delete_file","path":"/two"}]
+        }),
+    )?;
+    let ticket = handler.call(&a.id, batch.clone()).await.map_err(error)?;
+    let group = ticket["task_id"].as_str().unwrap();
+    wait(&engine, group, State::AwaitingUser).await?;
+    assert_eq!(engine.review(group).map_err(error)?.preview["count"], 2);
+    assert_eq!(remote.file_changes.load(Ordering::SeqCst), 1);
+    assert_eq!(handler.call(&a.id, batch).await.map_err(error)?, ticket);
+    engine.approve(group, true).map_err(error)?;
+    wait(&engine, group, State::Succeeded).await?;
+    assert!(engine.approve(group, true).is_err());
+    assert_eq!(remote.file_changes.load(Ordering::SeqCst), 2);
+    let before_local = engine.stamp();
+    let write = parse(
+        "write_local_file",
+        json!({"session_id":session,"request_id":uuid::Uuid::new_v4().to_string(),
+        "mode":"create","path":"local/notes.txt","content":"new"}),
+    )?;
+    let local = handler.call(&a.id, write).await.map_err(error)?;
+    let task = local["task_id"].as_str().unwrap();
+    wait(&engine, task, State::AwaitingUser).await?;
+    engine.approve(task, true).map_err(error)?;
+    wait(&engine, task, State::Succeeded).await?;
+    assert!(
+        engine
+            .changed_directories(before_local)
+            .map_err(error)?
+            .is_empty()
+    );
+    assert!(
+        engine
+            .changed_directories(engine.stamp())
+            .map_err(error)?
+            .is_empty()
+    );
     let request_id = uuid::Uuid::new_v4().to_string();
     let command = parse(
         "run_command",
@@ -282,6 +397,7 @@ async fn unavailable_audit_blocks_remote_mutation_but_preserves_read_only_querie
     let remote = Arc::new(Fake {
         target: target.clone(),
         executions: AtomicUsize::new(0),
+        file_changes: AtomicUsize::new(0),
     });
     let engine = Engine::with_audit(store, remote.clone(), audit.clone())?;
     let mut policy = engine.policy().map_err(error)?;

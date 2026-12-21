@@ -1,27 +1,36 @@
 use super::*;
 use crate::audit::{Context as AuditContext, Event};
 
+fn audit_preview(review: &Review) -> Value {
+    // Per-item paths remain in the authenticated local manifest. The audit
+    // event only needs the bound scope, root paths and verified counts.
+    let mut summary = review.preview.clone();
+    if let Some(fields) = summary.as_object_mut() {
+        for key in [
+            "paths",
+            "moves",
+            "actions",
+            "source_paths",
+            "changes",
+            "workspace_root",
+            "workspace_generation",
+            "local_paths",
+        ] {
+            fields.remove(key);
+        }
+    }
+    summary
+}
 impl Task {
     pub(super) fn record(&self, kind: &str, state: &str, extra: Value) {
         let mut context = self.audit_context.clone();
         context.task_id = Some(self.review.id.clone());
         context.target_id = Some(self.review.target.id.clone());
-        self.audit_store.record(Event::new(context,kind,tool_name(&self.review.call),state,json!({"call":self.review.call,"target":self.review.target,"target_digest":self.review.target.digest,"mode":self.mode,"policy_revision":self.revision,"approved":self.approved,"elapsed_ms":self.created.elapsed().as_millis(),"error":self.review.error,"preview":self.review.preview,"extra":extra})));
+        self.audit_store.record(Event::new(context,kind,tool_name(&self.review.call),state,json!({"call":self.review.call,"target":self.review.target,"target_digest":self.review.target.digest,"mode":self.mode,"policy_revision":self.revision,"approved":self.approved,"elapsed_ms":self.created.elapsed().as_millis(),"error":self.review.error,"preview":audit_preview(&self.review),"extra":extra})));
     }
 }
 pub(super) fn tool_name(call: &Call) -> &'static str {
-    match call {
-        Call::GetStatus(_) => "get_status",
-        Call::ListConnections(_) => "list_connections",
-        Call::OpenSession(_) => "open_session",
-        Call::CloseSession(_) => "close_session",
-        Call::RunCommand(_) => "run_command",
-        Call::GetTask(_) => "get_task",
-        Call::CancelTask(_) => "cancel_task",
-        Call::ListDirectory(_) => "list_directory",
-        Call::ReadFile(_) => "read_file",
-        Call::WriteFile(_) => "write_file",
-    }
+    call.name()
 }
 impl Engine {
     pub(super) fn close_automatically(&self, id: String, session: Session, reason: &str) {
@@ -119,6 +128,6 @@ impl Engine {
         };
         context.task_id = Some(review.id.clone());
         context.target_id = Some(review.target.id.clone());
-        self.audit.durable(Event::new(context,"execution_started",tool_name(&review.call),"running",json!({"call":review.call,"target":review.target,"target_digest":review.target.digest,"approved":approved,"policy_revision":revision,"preview":review.preview}))).await
+        self.audit.durable(Event::new(context,"execution_started",tool_name(&review.call),"running",json!({"call":review.call,"target":review.target,"target_digest":review.target.digest,"approved":approved,"policy_revision":revision,"preview":audit_preview(review)}))).await
     }
 }

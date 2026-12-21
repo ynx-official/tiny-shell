@@ -3,10 +3,11 @@ mod key_vault;
 mod model;
 mod provider;
 mod service;
+pub(crate) use service::file_policy::group as group_file_calls;
 mod storage;
 mod usage;
 pub(crate) use model::*;
-pub(crate) use service::{OperationReceipt, Service, Snapshot};
+pub(crate) use service::{FileRecovery, OperationReceipt, Service, Snapshot};
 pub(crate) use tiny_shell_mcp::audit::RequestPurpose;
 pub(crate) use usage::{ModelRequest, TurnRecord};
 

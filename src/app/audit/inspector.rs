@@ -17,12 +17,8 @@ impl AuditPanel {
     pub(super) fn detail_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pending = crate::app::mcp::service()
             .ok()
-            .and_then(|s| s.engine.reviews().ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.state == tiny_shell_mcp::tasks::State::AwaitingUser)
-            .map(|r| r.id)
-            .collect::<std::collections::HashSet<_>>();
+            .and_then(|s| s.engine.pending_task_ids().ok())
+            .unwrap_or_default();
         let selected = self.detail.events.first().or_else(|| {
             self.page
                 .events
@@ -208,6 +204,25 @@ impl AuditPanel {
                         .flex_wrap()
                         .child(status_badge(&event.state, cx)),
                 );
+            if self._owner.is_some()
+                && tiny_shell_mcp::contracts::is_file_mutation(&event.tool)
+                && let Some(task) = event.context.task_id.clone()
+                && !pending.contains(&task)
+            {
+                row = row.child(
+                    Button::new(format!("audit-backups-{}", event.id))
+                        .small()
+                        .outline()
+                        .label(t!("agent_backups").to_string())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(owner) = &this._owner {
+                                owner.update(cx, |owner, cx| {
+                                    owner.show_file_backups(&task, window, cx)
+                                });
+                            }
+                        })),
+                );
+            }
             if self._owner.is_some()
                 && event
                     .context

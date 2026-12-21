@@ -16,6 +16,7 @@ pub(super) struct Budget {
     calls: usize,
     ceiling: usize,
     stopped: bool,
+    file_operation_failed: bool,
     cache: HashMap<Key, (Instant, Value)>,
     repeated: HashMap<Key, (Key, usize)>,
     uncertain: HashSet<Key>,
@@ -31,6 +32,7 @@ impl Budget {
             calls: 0,
             ceiling,
             stopped: false,
+            file_operation_failed: false,
             cache: HashMap::new(),
             repeated: HashMap::new(),
             uncertain: HashSet::new(),
@@ -58,6 +60,16 @@ impl Budget {
             return Decision::Reject("AI_TOOL_BUDGET");
         }
         self.calls += 1;
+        if name == "run_command" && self.file_operation_failed {
+            return Decision::Reject("AI_FILE_FALLBACK_DENIED");
+        }
+        if name == "run_command"
+            && args["command"]
+                .as_str()
+                .is_some_and(super::file_policy::file_command)
+        {
+            return Decision::Reject("AI_USE_FILE_TOOLS");
+        }
         if read(name) {
             if let Some((at, value)) = self.cache.get(&key)
                 && at.elapsed() < Duration::from_secs(1)
@@ -80,10 +92,21 @@ impl Budget {
             result["error"]["code"]
                 .as_str()
                 .or(result["error"].as_str()),
-            Some("OUTCOME_UNKNOWN" | "TIMEOUT")
+            Some("OUTCOME_UNKNOWN" | "TIMEOUT" | "PARTIAL_EXECUTION")
         ) {
             self.uncertain.insert(key);
             self.stopped = true;
+        }
+        // A shell command has no file preview or backup. After a failed file
+        // tool, only a fresh user turn can authorize its use again.
+        if (read(name) || tiny_shell_mcp::contracts::is_file_mutation(name))
+            && (result.get("error").is_some_and(|e| !e.is_null())
+                || matches!(
+                    result["state"].as_str(),
+                    Some("failed" | "cancelled" | "not_executed")
+                ))
+        {
+            self.file_operation_failed = true;
         }
         let outcome = fingerprint("result", result);
         let repeat = self.repeated.entry(key).or_insert((outcome, 0));
@@ -94,7 +117,13 @@ impl Budget {
         if repeat.1 >= 3 {
             self.stopped = true;
         }
-        if read(name) && result.get("error").is_none_or(Value::is_null) {
+        if read(name)
+            && !matches!(
+                name,
+                "read_file_chunk" | "read_local_file" | "list_local_directory" | "compare_files"
+            )
+            && result.get("error").is_none_or(Value::is_null)
+        {
             if self.cache.len() >= 4
                 && !self.cache.contains_key(&key)
                 && let Some(oldest) = self
@@ -122,7 +151,7 @@ impl Budget {
     }
 }
 fn read(name: &str) -> bool {
-    matches!(name, "read_file" | "list_directory")
+    tiny_shell_mcp::contracts::is_file_query(name)
 }
 fn fingerprint(name: &str, value: &Value) -> Key {
     let mut digest = Sha256::new();
@@ -175,6 +204,103 @@ fn trim_content(value: &mut Value, maximum: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn common_shell_mutations_are_redirected_before_execution() {
+        let mut budget = Budget::new(32);
+        for command in [
+            "sudo rm -rf /tmp/demo",
+            "sudo -u deploy -- /usr/bin/rm /tmp/demo",
+            "printf %s x >& /tmp/a",
+            "find /tmp/demo -name '*.old' -delete",
+            "find /tmp/demo -name '*.old' -exec rm {} \\;",
+            "find /tmp/demo -print0 | xargs -0 rm",
+            "env LANG=C sed --in-place 's/x/y/' file",
+            "sed -i 's/a/b/' /tmp/a",
+            "printf %s x >> /tmp/a",
+            "cd /tmp && /bin/mv a b",
+            "echo x | tee file",
+            "Remove-Item file",
+            "mkdir -p a/b",
+        ] {
+            assert!(
+                matches!(
+                    budget.begin("run_command", &json!({"command":command})),
+                    Decision::Reject("AI_USE_FILE_TOOLS")
+                ),
+                "{command}"
+            );
+        }
+        for command in [
+            "systemctl status demo",
+            "printf 'rm > here'",
+            "sed -n '1p' /tmp/x",
+            "journalctl -u service 2>&1",
+            "echo ready >/dev/null",
+            "systemctl status demo 2>/dev/null; echo done",
+            "find /tmp -name '*.old' -print",
+            "sudo -u deploy ls -la",
+            "printf 'a > b' >&2",
+        ] {
+            assert!(
+                matches!(
+                    budget.begin("run_command", &json!({"command":command})),
+                    Decision::Execute
+                ),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn streaming_and_workspace_reads_are_not_reused_after_a_directory_switch() {
+        let mut budget = Budget::default();
+        for name in [
+            "read_file_chunk",
+            "read_local_file",
+            "list_local_directory",
+            "compare_files",
+        ] {
+            let args = json!({"path":"x"});
+            budget.record(name, &args, &json!({"content":"before"}));
+            assert!(matches!(budget.begin(name, &args), Decision::Execute));
+        }
+    }
+    #[test]
+    fn failed_file_write_prevents_shell_fallback_but_still_allows_inspection() {
+        let mut budget = Budget::default();
+        budget.record(
+            "delete_file",
+            &json!({}),
+            &json!({"state":"failed","error":{"code":"BACKUP_DISABLED"}}),
+        );
+        assert!(matches!(
+            budget.begin("run_command", &json!({"command":"fixture"})),
+            Decision::Reject("AI_FILE_FALLBACK_DENIED")
+        ));
+        assert!(matches!(
+            budget.begin("read_file", &json!({"path":"/fixture"})),
+            Decision::Execute
+        ));
+        budget.extend(2);
+        assert!(matches!(
+            budget.begin("run_command", &json!({})),
+            Decision::Reject("AI_FILE_FALLBACK_DENIED")
+        ));
+        assert!(matches!(
+            Budget::default().begin("run_command", &json!({})),
+            Decision::Execute
+        ));
+    }
+    #[test]
+    fn partial_file_results_stop_followup_writes() {
+        let mut budget = Budget::default();
+        budget.record(
+            "delete_directory",
+            &json!({}),
+            &json!({"error":{"code":"PARTIAL_EXECUTION"}}),
+        );
+        assert!(budget.safety_halted());
+    }
     #[test]
     fn extension_keeps_the_completed_count_and_safety_guards() {
         let mut budget = Budget::new(1);
